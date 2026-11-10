@@ -86,6 +86,9 @@ type session interface {
 	cloneDatabase(ctx context.Context, name, source, owner string) error
 	commentDatabase(ctx context.Context, name, comment string) error
 	dropDatabase(ctx context.Context, name string) error
+	renameDatabase(ctx context.Context, from, to string) error
+	// clearComment removes a database's comment, e.g. a branch's marker.
+	clearComment(ctx context.Context, name string) error
 	// currentLSN is the primary's current WAL position.
 	currentLSN(ctx context.Context) (string, error)
 	// replayedTo reports whether a standby has replayed WAL up to lsn.
@@ -266,6 +269,18 @@ func (s *pgxSession) commentDatabase(ctx context.Context, name, comment string) 
 func (s *pgxSession) dropDatabase(ctx context.Context, name string) error {
 	if _, err := s.conn.Exec(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s WITH (FORCE)", ident(name))); err != nil {
 		return fmt.Errorf("drop database: %w", err)
+	}
+	return nil
+}
+
+func (s *pgxSession) renameDatabase(ctx context.Context, from, to string) error {
+	_, err := s.conn.Exec(ctx, fmt.Sprintf("ALTER DATABASE %s RENAME TO %s", ident(from), ident(to)))
+	return err
+}
+
+func (s *pgxSession) clearComment(ctx context.Context, name string) error {
+	if _, err := s.conn.Exec(ctx, fmt.Sprintf("COMMENT ON DATABASE %s IS NULL", ident(name))); err != nil {
+		return fmt.Errorf("comment on database: %w", err)
 	}
 	return nil
 }

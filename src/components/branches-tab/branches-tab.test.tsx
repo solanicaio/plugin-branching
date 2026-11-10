@@ -166,13 +166,15 @@ describe('BranchesTable', () => {
   };
 
   it('deletes branches only when the user may manage them', () => {
-    const onDelete = vi.fn();
-    const { rerender } = render(<BranchesTable namespace="team-a" branches={[branch]} canManage={false} onDelete={onDelete} />);
-    const button = screen.getByRole('button', { name: `${Messages.delete} feature-x` }) as HTMLButtonElement;
+    const onAction = vi.fn();
+    const { rerender } = render(<BranchesTable namespace="team-a" branches={[branch]} canManage={false} onAction={onAction} />);
+    const button = screen.getByRole('button', { name: Messages.branchActions('feature-x') }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
-    rerender(<BranchesTable namespace="team-a" branches={[branch]} canManage onDelete={onDelete} />);
-    fireEvent.click(screen.getByRole('button', { name: `${Messages.delete} feature-x` }));
-    expect(onDelete).toHaveBeenCalledWith(branch);
+    rerender(<BranchesTable namespace="team-a" branches={[branch]} canManage onAction={onAction} />);
+    fireEvent.click(screen.getByRole('button', { name: Messages.branchActions('feature-x') }));
+    expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['Reset', 'Promote', 'Delete']);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Promote' }));
+    expect(onAction).toHaveBeenCalledWith('promote', branch);
     expect(screen.getByText('Ready')).toBeTruthy();
     expect(screen.getByText('412ms')).toBeTruthy();
   });
@@ -187,7 +189,7 @@ describe('BranchesTable', () => {
       instanceName: 'orders-pr-7',
       snapshotSource: 'orders-2',
     };
-    render(<BranchesTable namespace="team-a" branches={[snap]} canManage onDelete={vi.fn()} />);
+    render(<BranchesTable namespace="team-a" branches={[snap]} canManage onAction={vi.fn()} />);
     const link = screen.getByRole('link', { name: Messages.openInstance('orders-pr-7') });
     expect(link.getAttribute('href')).toBe('/databases/team-a/orders-pr-7');
     expect(screen.getByText('whole instance (snapshot of orders-2)')).toBeTruthy();

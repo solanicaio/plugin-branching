@@ -122,6 +122,12 @@ func (c *everestClient) createInstanceDryRun(ctx context.Context, token string, 
 	return c.dryRun(ctx, token, http.MethodPost, apiURL, "application/json", body)
 }
 
+// updateInstanceDryRun asks the Everest API to update the Instance as the
+// calling user, without changing it: whether the user may change it.
+func (c *everestClient) updateInstanceDryRun(ctx context.Context, token string, ref instanceRef) error {
+	return c.dryRun(ctx, token, http.MethodPatch, c.instanceURL(ref, "?dryRun=All"), "application/merge-patch+json", []byte("{}"))
+}
+
 // deleteInstance deletes the Instance through the Everest API as the calling
 // user, so Everest checks the user may delete it.
 func (c *everestClient) deleteInstance(ctx context.Context, token string, ref instanceRef) error {

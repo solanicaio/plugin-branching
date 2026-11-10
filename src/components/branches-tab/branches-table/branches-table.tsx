@@ -1,7 +1,6 @@
 import {
   Chip,
   ChipProps,
-  IconButton,
   Link,
   Paper,
   Table,
@@ -13,26 +12,32 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import { Branch, BranchPhase } from 'types/branches.types';
 import { formatTime } from '../branches-tab.utils';
+import { BranchAction, BranchActionsMenu } from '../branch-actions/branch-actions-menu';
 import { Messages } from '../branches-tab.messages';
 
-const PHASE_COLORS: Record<BranchPhase, ChipProps['color']> = {
+export const PHASE_COLORS: Record<string, ChipProps['color']> = {
   Pending: 'info',
   Creating: 'info',
+  Running: 'info',
+  Resetting: 'info',
   Ready: 'success',
+  Succeeded: 'success',
+  Promoted: 'secondary',
   Failed: 'error',
   Deleting: 'default',
 };
 
+export const PhaseChip = ({ phase, message }: { phase: string; message?: string }) => (
+  <Tooltip title={message ?? ''}>
+    <Chip size="small" variant="outlined" color={PHASE_COLORS[phase]} label={Messages.phases[phase] ?? phase} />
+  </Tooltip>
+);
+
 const BranchStatus = ({ branch }: { branch: Branch }) => {
   const phase: BranchPhase = branch.deleting ? 'Deleting' : branch.phase;
-  return (
-    <Tooltip title={branch.message ?? ''}>
-      <Chip size="small" variant="outlined" color={PHASE_COLORS[phase]} label={Messages.phases[phase]} />
-    </Tooltip>
-  );
+  return <PhaseChip phase={phase} message={branch.message} />;
 };
 
 const durationHint = (branch: Branch) =>
@@ -67,10 +72,10 @@ interface BranchesTableProps {
   namespace: string;
   branches: Branch[];
   canManage: boolean;
-  onDelete: (branch: Branch) => void;
+  onAction: (action: BranchAction, branch: Branch) => void;
 }
 
-export const BranchesTable = ({ namespace, branches, canManage, onDelete }: BranchesTableProps) => (
+export const BranchesTable = ({ namespace, branches, canManage, onAction }: BranchesTableProps) => (
   <TableContainer component={Paper} variant="outlined">
     <Table size="small">
       <TableHead>
@@ -110,13 +115,7 @@ export const BranchesTable = ({ namespace, branches, canManage, onDelete }: Bran
               </Tooltip>
             </TableCell>
             <TableCell align="right">
-              <IconButton
-                aria-label={`${Messages.delete} ${b.name}`}
-                disabled={!canManage || b.deleting}
-                onClick={() => onDelete(b)}
-              >
-                <DeleteOutlineIcon />
-              </IconButton>
+              <BranchActionsMenu branch={b} canManage={canManage} onAction={onAction} />
             </TableCell>
           </TableRow>
         ))}

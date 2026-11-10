@@ -3,6 +3,7 @@ package cnpg
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -45,6 +46,7 @@ type fakeSession struct {
 	lsn         string
 	replayed    string
 	checkpoints int
+	renames     []string
 }
 
 func newFakeSession() *fakeSession {
@@ -121,6 +123,30 @@ func (f *fakeSession) commentDatabase(_ context.Context, name, comment string) e
 func (f *fakeSession) dropDatabase(_ context.Context, name string) error {
 	f.dropped = append(f.dropped, name)
 	f.dbs = slices.DeleteFunc(f.dbs, func(d dbInfo) bool { return d.name == name })
+	return nil
+}
+
+func (f *fakeSession) renameDatabase(_ context.Context, from, to string) error {
+	if f.sessions > 0 {
+		f.sessions = 0
+		return &pgconn.PgError{Code: sqlStateObjectInUse}
+	}
+	for i := range f.dbs {
+		if f.dbs[i].name == from {
+			f.dbs[i].name = to
+			if c, ok := f.comments[from]; ok {
+				delete(f.comments, from)
+				f.comments[to] = c
+			}
+			f.renames = append(f.renames, from+">"+to)
+			return nil
+		}
+	}
+	return fmt.Errorf("database %q does not exist", from)
+}
+
+func (f *fakeSession) clearComment(_ context.Context, name string) error {
+	delete(f.comments, name)
 	return nil
 }
 

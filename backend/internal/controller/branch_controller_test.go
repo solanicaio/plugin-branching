@@ -112,7 +112,10 @@ type harness struct {
 func newHarness(t *testing.T, objs ...client.Object) *harness {
 	t.Helper()
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(objs...).
-		WithStatusSubresource(&v1alpha1.Branch{}).Build()
+		WithStatusSubresource(&v1alpha1.Branch{}).
+		WithIndex(&v1alpha1.Operation{}, OperationInstanceIndex, func(o client.Object) []string {
+			return []string{o.(*v1alpha1.Operation).Spec.InstanceRef.Name}
+		}).Build()
 	eng := &fakeEngine{client: c}
 	return &harness{
 		r: &Reconciler{

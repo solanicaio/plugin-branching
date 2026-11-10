@@ -29,3 +29,6 @@ spec:
       resource: database-clusters
     - verb: delete
       resource: database-clusters
+    # Reset, rollback and promote replace an instance's data.
+    - verb: update
+      resource: database-clusters

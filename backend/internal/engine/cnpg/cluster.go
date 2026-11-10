@@ -58,6 +58,8 @@ type cluster struct {
 	primary string
 	// healthy instances, sorted by name.
 	healthy []string
+	// instanceNames are all the cluster's instances, sorted by name.
+	instanceNames []string
 	// walStorage tells whether WAL is on a separate volume.
 	walStorage bool
 	// majorVersion is PostgreSQL's, from the image tag; 0 when unknown.
@@ -84,6 +86,8 @@ func clusterFrom(obj *unstructured.Unstructured) cluster {
 	c.primary, _, _ = unstructured.NestedString(obj.Object, "status", "currentPrimary")
 	c.healthy, _, _ = unstructured.NestedStringSlice(obj.Object, "status", "instancesStatus", "healthy")
 	slices.Sort(c.healthy)
+	c.instanceNames, _, _ = unstructured.NestedStringSlice(obj.Object, "status", "instanceNames")
+	slices.Sort(c.instanceNames)
 	_, c.walStorage, _ = unstructured.NestedMap(obj.Object, "spec", "walStorage")
 	image, _, _ := unstructured.NestedString(obj.Object, "status", "image")
 	if image == "" {

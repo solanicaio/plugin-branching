@@ -51,8 +51,62 @@ export const Messages = {
     Ready: 'Ready',
     Failed: 'Failed',
     Deleting: 'Deleting',
+    Resetting: 'Resetting',
+    Promoted: 'Promoted',
+    Running: 'Running',
+    Succeeded: 'Succeeded',
+  } as Record<string, string>,
+  actions: { reset: 'Reset', promote: 'Promote', delete: 'Delete', rollback: 'Roll back' },
+  reset: {
+    title: (name: string) => `Reset branch ${name}?`,
+    Snapshot: (instance: string, source: string) =>
+      `Instance ${instance} gets a fresh copy of ${source} as of now; everything written to it is lost. It restarts (about 20–30 seconds) and keeps its endpoint and credentials.`,
+    Clone: (database: string, source: string) =>
+      `Database ${database} is copied again from ${source} as of now; everything written to it is lost. Its sessions are disconnected.`,
+  },
+  promote: {
+    title: (name: string, instance: string) => `Promote branch ${name} into ${instance}?`,
+    Snapshot: (instance: string, branchInstance: string) =>
+      `The data of instance ${instance} is replaced with that of ${branchInstance}. A restore point of ${instance} is taken first, to undo it. ${instance} restarts (about 30–45 seconds) and keeps its endpoint and credentials; its standbys are rebuilt from the new data.`,
+    Clone: (database: string, branchDatabase: string) =>
+      `Database ${database} is replaced with ${branchDatabase}. A restore point of ${database} is taken first, to undo it. Its sessions are disconnected.`,
+  },
+  rollback: {
+    title: (name: string) => `Roll back to ${name}?`,
+    Snapshot: (instance: string, at: string) =>
+      `${instance} goes back to ${at}; everything written since is lost. It restarts (about 20–40 seconds) and keeps its endpoint and credentials.`,
+    Clone: (database: string, at: string) =>
+      `Database ${database} goes back to ${at}; everything written to it since is lost. Its sessions are disconnected. The restore point stays, for another rollback.`,
+  },
+  deleteRestorePoint: {
+    title: (name: string) => `Delete restore point ${name}?`,
+    body: 'You will no longer be able to roll back to it.',
+  },
+  confirm: 'Confirm',
+  restorePoints: {
+    title: 'Restore points',
+    subtitle: 'Points to roll back to, after a risky change or an agent’s work.',
+    create: 'Create restore point',
+    none: 'No restore points yet.',
+    columns: { name: 'Name', of: 'Of', created: 'Taken at', status: 'Status', took: 'Took', actions: 'Actions' },
+    wholeInstance: 'whole instance',
+    database: (name: string) => `database ${name}`,
+    methodLabel: 'What to keep',
+    methods: {
+      Snapshot: 'The whole instance (volume snapshots)',
+      Clone: 'One database (PostgreSQL 18 clone)',
+    },
+    databaseLabel: 'Database',
+    nameLabel: 'Name',
+    nameHelp: 'Optional: lowercase letters, digits and hyphens.',
+  },
+  operations: {
+    title: 'Recent operations',
+    columns: { type: 'Operation', target: 'On', status: 'Status', started: 'Started', took: 'Took' },
+    safety: (rp: string) => `restore point ${rp} taken first`,
   },
   branchActions: (name: string) => `Actions for ${name}`,
+  restorePointActions: (name: string) => `Actions for restore point ${name}`,
   delete: 'Delete',
   cancel: 'Cancel',
   create: 'Create',

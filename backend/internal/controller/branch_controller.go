@@ -100,7 +100,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if instance == nil {
 		return r.pending(ctx, &branch, engine.ReasonNotReady, fmt.Sprintf("instance %q not found", branch.Spec.InstanceRef.Name))
 	}
-	if err := ensureMetadata(ctx, r.Client, &branch, instance); err != nil {
+	if err := ensureMetadata(ctx, r.Client, &branch, instance, Finalizer); err != nil {
 		return ctrl.Result{}, err
 	}
 	eng, err := r.engine(instance, &branch)
@@ -109,6 +109,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	target := engine.Target{Namespace: branch.Namespace, Instance: instance.GetName()}
 
+	if branch.Status.Phase == PhaseResetting {
+		// An operation is replacing its data.
+		return ctrl.Result{RequeueAfter: pendingRequeue}, nil
+	}
+	if branch.Status.PromotedAt != nil && branch.Spec.Method != v1alpha1.MethodSnapshot {
+		// Its database is the source's now.
+		return ctrl.Result{}, nil
+	}
 	if branch.Status.CreatedAt != nil {
 		return r.observe(ctx, &branch, eng, target)
 	}
@@ -166,7 +174,7 @@ func (r *Reconciler) observe(ctx context.Context, branch *v1alpha1.Branch, eng e
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if branch.Status.Phase != v1alpha1.PhaseReady {
+	if branch.Status.Phase != v1alpha1.PhaseReady && branch.Status.PromotedAt == nil {
 		err = r.patchStatus(ctx, branch, func(s *v1alpha1.BranchStatus) {
 			s.Phase = v1alpha1.PhaseReady
 			s.Message = ""
@@ -180,8 +188,20 @@ func (r *Reconciler) finalize(ctx context.Context, branch *v1alpha1.Branch, inst
 	if !controllerutil.ContainsFinalizer(branch, Finalizer) {
 		return ctrl.Result{}, nil
 	}
+	if op, err := ActiveOperation(ctx, r.Client, branch.Namespace, branch.Spec.InstanceRef.Name, UsesBranch(branch.Name)); err != nil || op != "" {
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: waitingRequeue}, r.patchStatus(ctx, branch, func(s *v1alpha1.BranchStatus) {
+			s.Message = "deleting after operation " + op
+		})
+	}
 	created := branch.Status.CreatedAt != nil || branch.Status.CreateStartedAt != nil
 	drop := branch.Spec.DeletionPolicy != v1alpha1.DeletionPolicyRetain && created
+	if branch.Status.PromotedAt != nil && branch.Spec.Method != v1alpha1.MethodSnapshot {
+		// A promoted Clone branch's database is the source's now.
+		drop = false
+	}
 	if branch.Spec.Method != v1alpha1.MethodSnapshot {
 		// A Clone branch is a database of the instance: nothing to drop when
 		// the instance is going away with its databases.

@@ -45,7 +45,7 @@ spec:
   # sourceConnections: Terminate   # or Fail
   # deletionPolicy: Delete         # or Retain
 status:
-  phase: Ready                 # Pending | Creating | Ready | Failed | Deleting
+  phase: Ready                 # Pending | Creating | Ready | Resetting | Promoted | Failed | Deleting
   database: app_feature_x
   owner: app
   createdAt: "2026-11-10T13:20:01Z"
@@ -114,6 +114,79 @@ See [examples/branch.yaml](examples/branch.yaml) and
               file_copy_method: clone
   ```
 
+## Reset, restore points, rollback and promote
+
+The usual loop, for a developer or an agent: branch, work on the branch,
+throw the work away or keep it.
+
+| | What it does | Snapshot (instance) | Clone (database) |
+|---|---|---|---|
+| **Reset** a branch | the branch gets a fresh copy of its source, as of now | the branch Instance restarts on a new snapshot of the source: same Instance, endpoint and credentials | the branch database is dropped and cloned again |
+| **Restore point** | a point to come back to, before a risky change | a snapshot of every instance's volume (standbys first) | a hidden clone of one database, `<db>_rp_<hash>` |
+| **Rollback** | the instance, or database, goes back to a restore point | every instance restarts on its volume from the restore point | the database is replaced with a clone of the restore point |
+| **Promote** a branch | the source gets the branch's data | the source's primary restarts on a snapshot of the branch; its standbys are rebuilt from it | the branch database is renamed to the source's name, which is set aside and dropped |
+
+Promoting takes a restore point of the source first,
+`<instance>-before-<branch>-<hash>`: rolling back to it undoes the
+promotion. The source keeps its endpoint and credentials either way, and
+the promoted branch stays, marked `Promoted`, until deleted (deleting it
+never touches the source).
+
+From the tab: the branch menu (**Reset**, **Promote**, **Delete**), the
+**Restore points** section (**Create restore point**, then **Roll back** or
+**Delete**), and **Recent operations**. With `kubectl`, a `RestorePoint`,
+and an `Operation` for the rest:
+
+```yaml
+apiVersion: plugin-branching.plugins.openeverest.io/v1alpha1
+kind: Operation
+metadata:
+  generateName: promote-feature-x-
+  namespace: team-a
+spec:
+  instanceRef:
+    name: orders-db
+  type: Promote        # Reset | Promote (branchRef) | Rollback (restorePointRef)
+  branchRef:
+    name: feature-x
+status:
+  phase: Succeeded     # Pending | Running | Succeeded | Failed
+  restorePoint: orders-db-before-feature-x-1a2b3c
+  duration: 29.534s
+```
+
+Operations on an instance run one at a time, in creation order. See
+[examples/restore-point.yaml](examples/restore-point.yaml) and
+[examples/operations.yaml](examples/operations.yaml).
+
+Measured on LKE with ZFS LocalPV (a 2-node `orders` instance, 3 GB):
+
+| | Snapshot | Clone |
+|---|---|---|
+| Reset | 21–22 s | 3–4 s |
+| Restore point | 6–8 s | 1.6 s |
+| Rollback | 19–24 s | 1.9 s |
+| Promote | 30–33 s, plus the standbys' rebuild in the background | 2.8 s |
+
+Things to know:
+
+- Snapshot operations restart the instance (CloudNativePG hibernation):
+  its clients are disconnected for the duration. Clone operations
+  disconnect the database's sessions only.
+- A rollback needs the instance's primary to be the one the restore point
+  was taken on: switch over first otherwise. Instances added since are
+  rebuilt from the primary.
+- Promote rebuilds the source's standbys with a full copy (pg_basebackup).
+- Roles created on the source after the branch was made aren't on the
+  branch, so not on the source after promoting it.
+- With backups enabled, a rollback or promote rewinds the instance under
+  its WAL archive; take a new full backup after.
+- On ZFS, a volume made from a snapshot keeps it, and the snapshot keeps
+  the volume it was taken of: the plugin retains replaced volumes that
+  restore points still need (label
+  `plugin-branching.plugins.openeverest.io/retained-from`) and releases them
+  once their snapshots are deleted. Delete restore points you don't need.
+
 ## Permissions
 
 | Action (UI/API) | Requires (Everest RBAC) |
@@ -123,9 +196,13 @@ See [examples/branch.yaml](examples/branch.yaml) and
 | Create and delete branches | `read-connection` on the instance |
 | Create a Snapshot branch | also the right to create its Instance (checked with a dry run as the caller) |
 | Delete a Snapshot branch | also the right to delete its Instance (the plugin deletes it through the Everest API as the caller) |
+| Reset a branch, create a restore point | `read-connection` on the instance; resetting a Snapshot branch also the right to update its Instance |
+| Promote a branch, roll back, delete a restore point | also the right to update the instance (checked with a dry run as the caller): its data is replaced, or the copy of its data from before is |
 
-With `kubectl`, Kubernetes RBAC on `branches` applies: a `Snapshot` Branch
-has the plugin create an Instance, so grant `branches` like `instances`.
+With `kubectl`, Kubernetes RBAC on `branches`, `restorepoints` and
+`operations` applies: a `Snapshot` Branch has the plugin create an
+Instance, and an `Operation` replaces an instance's data, so grant them
+like `instances`.
 
 The plugin branches the instances of the cluster it runs in, which Everest
 calls `main` unless the chart's `k8sCluster` value says otherwise.
@@ -147,8 +224,8 @@ NetworkPolicies must allow that.
 helm install plugin-branching charts/plugin-branching --namespace everest-system
 ```
 
-Helm installs the CRD from `crds/` but never upgrades it; on upgrades apply
-it first:
+Helm installs the CRDs from `crds/` but never upgrades them; on upgrades
+apply them first:
 
 ```bash
 kubectl apply --server-side --force-conflicts -f charts/plugin-branching/crds
@@ -161,9 +238,14 @@ everest-server. Every endpoint takes `?namespace=&instance=`.
 
 | Endpoint | Body | Returns |
 |---|---|---|
-| `GET /api/branches` | | `{branches, canManage, instance?, instanceError?}` |
+| `GET /api/branches` | | `{branches, canManage, instance?, instanceError?, restorePoints, operations}` |
 | `POST /api/branches` | Clone: `{name, sourceDatabase, database?, sourceConnections?}`; Snapshot: `{name, method: "Snapshot", instanceName?}` | `201` branch |
 | `DELETE /api/branches/{name}` | | `204` |
+| `POST /api/branches/{name}/reset` | | `201` operation |
+| `POST /api/branches/{name}/promote` | | `201` operation |
+| `POST /api/restore-points` | `{name?, method?, database?}`: Snapshot (the default) keeps the instance, Clone one `database` | `201` restore point |
+| `DELETE /api/restore-points/{name}` | | `204` |
+| `POST /api/restore-points/{name}/rollback` | | `201` operation |
 
 `instance` is `{serverVersion, supported, unsupportedReason?, databases,
 replicas, replicasCopyOnWrite, methods}`; `databases` are `{name, owner,

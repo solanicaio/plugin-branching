@@ -93,6 +93,9 @@ type branchesResponse struct {
 	// Instance describes the instance; InstanceError says why it's missing.
 	Instance      *engine.InstanceInfo `json:"instance,omitempty"`
 	InstanceError string               `json:"instanceError,omitempty"`
+	// RestorePoints of the instance, and its recent Operations, newest first.
+	RestorePoints []restorePointView `json:"restorePoints"`
+	Operations    []operationView    `json:"operations"`
 }
 
 type createBranchRequest struct {
@@ -302,6 +305,11 @@ func (s *server) handleListBranches(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(resp.Branches, func(i, j int) bool {
 		return resp.Branches[i].CreationTimestamp.After(resp.Branches[j].CreationTimestamp)
 	})
+	resp.RestorePoints, resp.Operations, err = s.restorePointsAndOperations(r.Context(), a.target)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), infoTimeout)
 	defer cancel()
 	var info *engine.InstanceInfo
@@ -513,6 +521,10 @@ func (s *server) handleDeleteBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := s.refuseWhileInUse(r.Context(), a, controller.UsesBranch(branch.Name)); err != nil {
 		writeError(w, err)
 		return
 	}

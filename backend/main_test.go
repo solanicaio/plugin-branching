@@ -103,6 +103,12 @@ func newTestServerWithAPI(t *testing.T, objs ...client.Object) (*server, client.
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
 		WithIndex(&v1alpha1.Branch{}, controller.InstanceIndex, func(obj client.Object) []string {
 			return []string{obj.(*v1alpha1.Branch).Spec.InstanceRef.Name}
+		}).
+		WithIndex(&v1alpha1.Operation{}, controller.OperationInstanceIndex, func(obj client.Object) []string {
+			return []string{obj.(*v1alpha1.Operation).Spec.InstanceRef.Name}
+		}).
+		WithIndex(&v1alpha1.RestorePoint{}, controller.RestorePointInstanceIndex, func(obj client.Object) []string {
+			return []string{obj.(*v1alpha1.RestorePoint).Spec.InstanceRef.Name}
 		}).Build()
 	api := &everestAPI{
 		readers:  map[string]bool{"reader": true, "manager": true, "creator": true},

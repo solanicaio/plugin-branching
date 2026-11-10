@@ -3,7 +3,7 @@ export interface InstanceTarget {
   instanceName: string;
 }
 
-export type BranchPhase = 'Pending' | 'Creating' | 'Ready' | 'Failed' | 'Deleting';
+export type BranchPhase = 'Pending' | 'Creating' | 'Ready' | 'Failed' | 'Deleting' | 'Resetting' | 'Promoted';
 
 export type SourceConnections = 'Terminate' | 'Fail';
 
@@ -27,6 +27,7 @@ export interface Branch {
   copyMethod?: string;
   duration?: string;
   terminatedConnections?: number;
+  resets?: number;
   // Unset when the instance has no replicas.
   replicasCopyOnWrite?: boolean;
   creationTimestamp: string;
@@ -62,6 +63,8 @@ export interface InstanceInfo {
 
 export interface BranchesResponse {
   branches: Branch[];
+  restorePoints: RestorePoint[];
+  operations: Operation[];
   canManage: boolean;
   instance?: InstanceInfo;
   instanceError?: string;
@@ -74,4 +77,42 @@ export interface NewBranch {
   database?: string;
   sourceConnections?: SourceConnections;
   instanceName?: string;
+}
+
+export type OperationType = 'Reset' | 'Rollback' | 'Promote';
+export type OperationPhase = 'Pending' | 'Running' | 'Succeeded' | 'Failed';
+
+export interface RestorePoint {
+  name: string;
+  method: BranchMethod;
+  // The database kept, for Clone; Snapshot keeps the whole instance.
+  database?: string;
+  phase: 'Pending' | 'Creating' | 'Ready' | 'Failed' | 'Deleting';
+  message?: string;
+  createdAt?: string;
+  duration?: string;
+  snapshots?: number;
+  creationTimestamp: string;
+  deleting?: boolean;
+}
+
+export interface Operation {
+  name: string;
+  type: OperationType;
+  branch?: string;
+  restorePoint?: string;
+  phase: OperationPhase;
+  message?: string;
+  startedAt?: string;
+  completedAt?: string;
+  duration?: string;
+  // The restore point a Promote took first.
+  safetyRestorePoint?: string;
+  creationTimestamp: string;
+}
+
+export interface NewRestorePoint {
+  name?: string;
+  method: BranchMethod;
+  database?: string;
 }

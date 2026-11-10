@@ -433,6 +433,132 @@ snapshot, ZFS clone) takes ~5 s. The Clone method on the same instance:
 - Instances on that StorageClass, PGDATA and WAL on one volume.
 - Provider support for bootstrapping from a VolumeSnapshot.
 
+## Reset, restore points, rollback and promote
+
+What makes branches useful beyond a copy, as in Neon: throw a branch's work
+away (**reset**), mark a point to come back to (**restore point**), go back
+to it (**rollback**), and keep a branch's work (**promote**). Both methods
+implement them, behind an `Operations` interface next to `Engine`.
+
+### Resources
+
+- **`RestorePoint`**: `spec.instanceRef`, `spec.method` (`Snapshot`, the
+  whole instance; `Clone`, one `spec.database`). The status lists the
+  VolumeSnapshot of each instance, which was the primary, or the hidden
+  database and its OID. Deleting it deletes what it keeps (finalizer).
+- **`Operation`**: `spec.type` `Reset` | `Promote` (`branchRef`) |
+  `Rollback` (`restorePointRef`), immutable. The controller runs the
+  operations of an instance one at a time, in creation order, and records
+  each step done in `status.progress`, so a restarted or re-queued
+  reconcile resumes where it stopped and never repeats a step. A swap
+  records the PVC it replaces by UID, so rolling back to the same restore
+  point twice replaces the volumes twice. Branches and restore points that
+  an unfinished operation uses can't be deleted through the API, and their
+  finalizers wait for it; once begun, an operation finishes even if they
+  are being deleted. Operations
+  and restore points are read past the controller's cache: a stale read ran
+  a finished promotion again during testing.
+- The API creates them (`POST /api/branches/{name}/reset` and so on), after
+  checking the caller may change the instance whose data is replaced, with
+  a dry-run `PATCH` through the Everest API as the caller.
+
+### Snapshot: swapping volumes
+
+All three operations of the Snapshot method replace an instance's volume
+with one made from a VolumeSnapshot, the same way:
+
+```mermaid
+sequenceDiagram
+  participant C as plugin controller
+  participant P as CloudNativePG
+  participant K as Kubernetes / ZFS LocalPV
+  C->>P: annotate the Cluster cnpg.io/hibernation=on
+  P->>P: stop the instances (shutdown checkpoint), keep the PVCs
+  C->>K: keep the old PV (Retain) if a snapshot of it is still needed
+  C->>K: delete the PVC, create one with the same name, labels and annotations from the snapshot
+  C->>P: cnpg.io/hibernation=off
+  P->>P: start the instances on the new volumes (same names: same endpoint, Secrets, roles)
+```
+
+- **Hibernation** is CloudNativePG's: the provider leaves the annotation
+  alone (server-side apply). It is the one way to stop every instance
+  while keeping the Cluster, its Services and Secrets. The Instance shows
+  `Provisioning` meanwhile and `Ready` about 25 s after waking.
+- **Credentials**: CloudNativePG sets the owner's password from the
+  Cluster's Secret on every start, so a branch keeps its credentials when
+  its data comes from the source, and the source keeps its own after a
+  promotion.
+- **Retaining volumes**: ZFS LocalPV destroys a volume with
+  `zfs destroy -r`, its snapshots included. Before deleting a PVC whose
+  volume a VolumeSnapshotContent refers to, the plugin sets its PV to
+  `Retain` and labels it `retained-from: <cluster>`; it switches such PVs
+  back to `Delete` once released and no snapshot refers to them. In ZFS
+  lineage terms, a clone pins its origin snapshot and the snapshot its
+  volume: space is freed only once clones and snapshots are gone, so
+  restore points cost space as the instance diverges from them.
+
+**Reset** checkpoints a caught-up standby of the source (as for creating a
+branch), snapshots it, swaps the branch instance's volume, and deletes the
+branch's previous snapshot.
+
+**Restore point** snapshots the standbys, after a checkpoint, and waits for
+those snapshots before the primary's: every standby's snapshot is then at
+or behind the primary's, so after a rollback they resume streaming from it
+rather than being ahead of it.
+
+**Rollback** swaps every instance's volume for its snapshot in the restore
+point. It refuses when the primary changed since (switch over first): the
+old primary's data would come back as a standby. Instances without a
+snapshot (added since) get an empty volume and are rebuilt by
+CloudNativePG with `pg_basebackup`.
+
+**Promote** takes a restore point of the source first, then snapshots the
+branch's primary, swaps the source primary's volume for it and drops the
+standbys' volumes, which CloudNativePG rebuilds from the new primary: a
+full copy, about 40 s for 3 GB on LKE. The branch's snapshots are kept
+(the promoted volume is a clone of them). The branch is marked `Promoted`;
+deleting it deletes its Instance but never the source.
+
+### Clone: renaming databases
+
+**Reset** drops the branch database (after checking its OID or comment)
+and clones the source again. **Restore point** clones the database into
+`<db>_rp_<hash>`. **Rollback** renames the database aside, clones the
+restore point back under its name, and drops the aside one. **Promote**
+renames the source aside, renames the branch database to the source's
+name, clears the branch's comment so deleting the Branch doesn't drop it,
+and drops the aside one (the restore point taken first keeps it). Renames
+terminate the database's sessions and retry while clients reconnect.
+
+### Measured
+
+On the LKE lab, `orders` with a primary and a standby, 3 GB:
+
+| | Snapshot | Clone |
+|---|---|---|
+| Reset | 21–22 s | 3–4 s |
+| Restore point | 6–8 s | 1.6 s |
+| Rollback | 19–24 s | 1.9 s |
+| Promote | 30–33 s, standbys rebuilt about 40 s later | 2.8 s |
+| Undo a promotion (rollback) | about 35 s | 1.8 s |
+
+The Snapshot timings are mostly CloudNativePG stopping and starting the
+instances; the snapshots and clones themselves take a second or two.
+
+### Caveats
+
+- Snapshot operations restart the instance: every client is disconnected.
+- Roles created on the source after the branch point aren't on a promoted
+  branch.
+- With backups and WAL archiving enabled, a rollback or promote rewinds the
+  instance under its archive (same timeline, older data). Not handled yet:
+  take a new full backup after; the provider would need to start a new
+  timeline or archive path.
+- Restore points are plugin-side for now. OpenEverest's backups could keep
+  them once a backup storage can be a VolumeSnapshotClass
+  (openeverest/openeverest#3509) and the provider can restore in place and
+  into another instance.
+
 ## API
 
 Served under `/v1/clusters/{cluster}/plugins/plugin-branching`. Every
@@ -440,9 +566,13 @@ endpoint takes `?namespace=&instance=`.
 
 | Endpoint | Body | Returns |
 |---|---|---|
-| `GET /api/branches` | | `{branches, canManage, instance?, instanceError?}`; `instance.methods` tells which methods can branch the instance, and why not |
+| `GET /api/branches` | | `{branches, canManage, instance?, instanceError?, restorePoints, operations}`; `instance.methods` tells which methods can branch the instance, and why not |
 | `POST /api/branches` | Clone: `{name, sourceDatabase, database?, sourceConnections?}`; Snapshot: `{name, method: "Snapshot", instanceName?}` | `201` branch |
 | `DELETE /api/branches/{name}` | | `204` |
+| `POST /api/branches/{name}/reset`, `/promote` | | `201` operation |
+| `POST /api/restore-points` | `{name?, method?, database?}` | `201` restore point |
+| `DELETE /api/restore-points/{name}` | | `204` |
+| `POST /api/restore-points/{name}/rollback` | | `201` operation |
 
 | Action | Requires (Everest RBAC) |
 |---|---|
@@ -451,10 +581,14 @@ endpoint takes `?namespace=&instance=`.
 | Create and delete branches | `read-connection` on the instance: a branch copies the source's data, which whoever can read the instance's credentials can already do |
 | Create a Snapshot branch | also the right to create that Instance: the API dry-runs its creation through the Everest API as the caller, which also runs the provider's admission checks |
 | Delete a Snapshot branch | also the right to delete its Instance: the API deletes it through the Everest API as the caller, then the Branch |
+| Reset a branch, create a restore point | `read-connection` on the instance; resetting a Snapshot branch also the right to update the branch Instance |
+| Promote a branch, roll back, delete a restore point | also the right to update the instance, whose data is replaced, or the copy of its data from before (dry-run `PATCH` as the caller) |
 
 Snapshot branches are Instances created by the plugin's service account.
-With `kubectl`, Kubernetes RBAC on `branches` applies instead: whoever may
-create a `Branch` may have an Instance made, so grant it like `instances`.
+With `kubectl`, Kubernetes RBAC on `branches`, `restorepoints` and
+`operations` applies instead: whoever may create a `Branch` may have an
+Instance made, and an `Operation` replaces an instance's data, so grant
+them like `instances`.
 
 The plugin acts on the cluster it runs in, so requests for another
 `k8sCluster` are refused (chart value `k8sCluster`, default `main`).
@@ -484,4 +618,6 @@ The plugin acts on the cluster it runs in, so requests for another
 4. `Clone` for Percona PostgreSQL.
 5. `Backup`: a new Instance from `Instance.spec.dataSource`, with
    point-in-time recovery, for storage without copy-on-write snapshots.
-6. Resetting a branch to its source.
+6. Reset, restore points, rollback and promote (done, both methods).
+7. Restore points as OpenEverest backups, once backup storage can be a
+   VolumeSnapshotClass and the provider restores in place.

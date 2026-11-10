@@ -95,11 +95,20 @@ func (e *Engine) swapVolumes(ctx context.Context, c cluster, swaps []volumeSwap,
 			return fmt.Errorf("get PVC %q: %w", sw.instance, err)
 		}
 		if err == nil {
-			if sw.snapshot != "" && pvc.Annotations[RestoredFromAnnotation] == sw.snapshot {
+			// The PVC to replace is recorded before deleting it: another one
+			// is this swap's, made before an interruption.
+			oldKey := step + ".old." + sw.instance
+			old := p.Get(oldKey)
+			if old != "" && old != "uid:"+string(pvc.UID) {
 				if err := p.Finish(ctx, key); err != nil {
 					return err
 				}
 				continue
+			}
+			if old == "" {
+				if err := p.Set(ctx, oldKey, "uid:"+string(pvc.UID)); err != nil {
+					return err
+				}
 			}
 			if pvc.DeletionTimestamp == nil {
 				if err := e.retainIfSnapshotted(ctx, c, pvc.Spec.VolumeName); err != nil {

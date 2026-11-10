@@ -362,29 +362,29 @@ func (e *SnapshotEngine) Observe(ctx context.Context, _ engine.Target, branch *v
 	return nil
 }
 
-// Delete deletes the branch Instance, then its snapshot: storage that clones
-// snapshots can't drop a snapshot that a volume was cloned from.
+// Delete deletes the branch Instance, then its snapshots: storage that
+// clones snapshots can't drop a snapshot that a volume was cloned from.
 func (e *SnapshotEngine) Delete(ctx context.Context, _ engine.Target, branch *v1alpha1.Branch) error {
-	for _, step := range []struct {
-		gvk  schema.GroupVersionKind
-		name string
-		what string
-	}{{InstanceGVK, branch.Spec.InstanceName, "branch instance"}, {VolumeSnapshotGVK, SnapshotName(branch), "snapshot"}} {
-		obj, err := e.object(ctx, step.gvk, branch.Namespace, step.name)
-		if err != nil {
-			return err
-		}
-		if obj == nil || !madeFor(obj, string(branch.UID)) {
-			continue
-		}
-		if obj.GetDeletionTimestamp() == nil {
-			if err := e.writer.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
-				return fmt.Errorf("delete the %s: %w", step.what, err)
+	inst, err := e.object(ctx, InstanceGVK, branch.Namespace, branch.Spec.InstanceName)
+	if err != nil {
+		return err
+	}
+	if inst != nil && madeFor(inst, string(branch.UID)) {
+		if inst.GetDeletionTimestamp() == nil {
+			if err := e.writer.Delete(ctx, inst); client.IgnoreNotFound(err) != nil {
+				return fmt.Errorf("delete the branch instance: %w", err)
 			}
 		}
-		return engine.Pending(engine.ReasonInProgress, "deleting the %s", step.what)
+		return engine.Pending(engine.ReasonInProgress, "deleting the branch instance")
 	}
-	return nil
+	left, err := e.countSnapshots(ctx, branch.Namespace, BranchUIDLabel, string(branch.UID))
+	if err != nil || left == 0 {
+		return err
+	}
+	if err := e.deleteSnapshots(ctx, branch.Namespace, BranchUIDLabel, string(branch.UID)); err != nil {
+		return err
+	}
+	return engine.Pending(engine.ReasonInProgress, "deleting the snapshots")
 }
 
 func (e *SnapshotEngine) Info(ctx context.Context, target engine.Target) (engine.InstanceInfo, error) {

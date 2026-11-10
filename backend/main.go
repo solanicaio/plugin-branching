@@ -89,6 +89,11 @@ func newMux(s *server) *http.ServeMux {
 	mux.HandleFunc("GET /api/branches", s.handleListBranches)
 	mux.HandleFunc("POST /api/branches", s.handleCreateBranch)
 	mux.HandleFunc("DELETE /api/branches/{name}", s.handleDeleteBranch)
+	mux.HandleFunc("POST /api/branches/{name}/reset", s.handleResetBranch)
+	mux.HandleFunc("POST /api/branches/{name}/promote", s.handlePromoteBranch)
+	mux.HandleFunc("POST /api/restore-points", s.handleCreateRestorePoint)
+	mux.HandleFunc("DELETE /api/restore-points/{name}", s.handleDeleteRestorePoint)
+	mux.HandleFunc("POST /api/restore-points/{name}/rollback", s.handleRollback)
 	return mux
 }
 
@@ -151,8 +156,17 @@ func main() {
 	if err := controller.IndexInstance(ctx, mgr); err != nil {
 		log.Fatalf("index Branches: %v", err)
 	}
+	if err := controller.IndexOperations(ctx, mgr); err != nil {
+		log.Fatalf("index Operations: %v", err)
+	}
 	if err := (&controller.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Engines: engines}).SetupWithManager(mgr); err != nil {
 		log.Fatalf("set up controller: %v", err)
+	}
+	if err := controller.NewRestorePointReconciler(mgr.GetClient(), mgr.GetAPIReader(), engines).SetupWithManager(mgr); err != nil {
+		log.Fatalf("set up restore point controller: %v", err)
+	}
+	if err := controller.NewOperationReconciler(mgr.GetClient(), mgr.GetAPIReader(), engines).SetupWithManager(mgr); err != nil {
+		log.Fatalf("set up operation controller: %v", err)
 	}
 
 	s := &server{

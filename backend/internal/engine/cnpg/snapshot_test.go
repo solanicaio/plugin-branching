@@ -100,7 +100,7 @@ type snapshotHarness struct {
 func newSnapshotHarness(t *testing.T, objs ...client.Object) *snapshotHarness {
 	t.Helper()
 	scheme := newScheme(t)
-	for _, gvk := range []schema.GroupVersionKind{InstanceGVK, VolumeSnapshotGVK, VolumeSnapshotClassGVK} {
+	for _, gvk := range []schema.GroupVersionKind{InstanceGVK, VolumeSnapshotGVK, VolumeSnapshotClassGVK, VolumeSnapshotContentGVK} {
 		scheme.AddKnownTypeWithName(gvk, &unstructured.Unstructured{})
 		scheme.AddKnownTypeWithName(gvk.GroupVersion().WithKind(gvk.Kind+"List"), &unstructured.UnstructuredList{})
 	}

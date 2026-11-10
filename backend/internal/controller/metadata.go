@@ -10,14 +10,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
-// ensureMetadata adds the finalizer, the instance label and an owner
-// reference to the Instance, so deleting the instance deletes the Branch.
-func ensureMetadata(ctx context.Context, c client.Client, obj client.Object, instance *unstructured.Unstructured) error {
+// ensureMetadata adds the finalizer (unless empty), the instance and
+// provider labels and an owner reference to the Instance, so deleting the
+// instance deletes the object.
+func ensureMetadata(ctx context.Context, c client.Client, obj client.Object, instance *unstructured.Unstructured, finalizer string) error {
 	orig, ok := obj.DeepCopyObject().(client.Object)
 	if !ok {
 		return nil
 	}
-	changed := controllerutil.AddFinalizer(obj, Finalizer)
+	changed := false
+	if finalizer != "" {
+		changed = controllerutil.AddFinalizer(obj, finalizer)
+	}
 	labels := obj.GetLabels()
 	provider, _, _ := unstructured.NestedString(instance.Object, "spec", "providerRef", "name")
 	if labels[InstanceLabel] != instance.GetName() || labels[ProviderLabel] != provider {

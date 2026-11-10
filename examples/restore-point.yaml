@@ -1,0 +1,22 @@
+# A restore point of the whole instance: a snapshot of every instance's volume.
+apiVersion: plugin-branching.plugins.openeverest.io/v1alpha1
+kind: RestorePoint
+metadata:
+  name: before-migration
+  namespace: team-a
+spec:
+  instanceRef:
+    name: orders-db
+  method: Snapshot
+---
+# A restore point of one database, with the Clone method.
+apiVersion: plugin-branching.plugins.openeverest.io/v1alpha1
+kind: RestorePoint
+metadata:
+  name: app-before-migration
+  namespace: team-a
+spec:
+  instanceRef:
+    name: orders-db
+  method: Clone
+  database: app

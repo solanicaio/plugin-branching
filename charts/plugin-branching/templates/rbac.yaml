@@ -14,15 +14,16 @@ metadata:
   labels:
     {{- include "plugin-branching.labels" . | nindent 4 }}
 rules:
-  # The plugin's own API: branches, reconciled by the backend.
+  # The plugin's own API: branches, restore points and operations,
+  # reconciled by the backend.
   - apiGroups: ["plugin-branching.plugins.openeverest.io"]
-    resources: ["branches"]
+    resources: ["branches", "restorepoints", "operations"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["plugin-branching.plugins.openeverest.io"]
-    resources: ["branches/status"]
+    resources: ["branches/status", "restorepoints/status", "operations/status"]
     verbs: ["get", "update", "patch"]
   - apiGroups: ["plugin-branching.plugins.openeverest.io"]
-    resources: ["branches/finalizers"]
+    resources: ["branches/finalizers", "restorepoints/finalizers", "operations/finalizers"]
     verbs: ["update"]
   # The branching role's generated password, and the cluster's TLS CA and
   # application owner credentials (to list databases), read one by one.
@@ -30,10 +31,18 @@ rules:
     resources: ["secrets"]
     verbs: ["get", "create"]
   # Snapshot: the PVC to snapshot and its storage class, and the standby's pod
-  # IP to wait for it to catch up and checkpoint it.
+  # IP to wait for it to catch up and checkpoint it. Reset, rollback and
+  # promote stop the cluster (hibernation), replace its PVCs with ones made
+  # from snapshots, and retain the old volumes snapshots were taken of.
   - apiGroups: [""]
-    resources: ["persistentvolumeclaims", "pods"]
-    verbs: ["get"]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list", "patch"]
   - apiGroups: ["storage.k8s.io"]
     resources: ["storageclasses"]
     verbs: ["get"]
@@ -42,7 +51,10 @@ rules:
     verbs: ["list"]
   - apiGroups: ["snapshot.storage.k8s.io"]
     resources: ["volumesnapshots"]
-    verbs: ["get", "create", "delete"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshotcontents"]
+    verbs: ["list"]
   # The Instance a branch belongs to: its provider and UID for owner
   # references. Snapshot branches are Instances the plugin creates and
   # deletes; the API first checks the caller may create them.
@@ -53,7 +65,7 @@ rules:
   # the branching role, a DatabaseRole the plugin declares per cluster.
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters"]
-    verbs: ["get"]
+    verbs: ["get", "patch"]
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["databaseroles"]
     verbs: ["get", "create", "patch"]
