@@ -1,0 +1,93 @@
+# Lab only: installs ZFS on every node's host OS (Debian 13, as on LKE) and
+# creates the pool OpenEBS ZFS LocalPV provisions from. The pool is backed by
+# a sparse file on the node's root disk, so it's lost when LKE recycles the
+# node. Production nodes need ZFS in their image and a dedicated disk.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: zfs-system
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: zfs-host-setup
+  namespace: zfs-system
+data:
+  setup.sh: |
+    #!/bin/bash
+    # Runs in the host's namespaces.
+    set -euxo pipefail
+    POOL=zfspv-pool
+    POOL_DIR=/var/lib/openebs-zfs
+    POOL_SIZE=40G
+    ARC_MAX=$((1024 * 1024 * 1024))
+    export DEBIAN_FRONTEND=noninteractive
+    APT="apt-get -y -o DPkg::Lock::Timeout=600"
+
+    if ! modprobe zfs 2>/dev/null || ! command -v zpool >/dev/null; then
+      # zfs-dkms is in Debian's contrib component.
+      . /etc/os-release
+      echo "deb http://deb.debian.org/debian ${VERSION_CODENAME} contrib" > /etc/apt/sources.list.d/zfs-contrib.list
+      $APT update
+      $APT install "linux-headers-$(uname -r)"
+      $APT install zfs-dkms zfsutils-linux
+      modprobe zfs
+    fi
+
+    echo "options zfs zfs_arc_max=${ARC_MAX}" > /etc/modprobe.d/zfs-arc.conf
+    echo "${ARC_MAX}" > /sys/module/zfs/parameters/zfs_arc_max
+
+    mkdir -p "${POOL_DIR}"
+    if ! zpool list "${POOL}" >/dev/null 2>&1; then
+      if ! zpool import -d "${POOL_DIR}" "${POOL}" 2>/dev/null; then
+        truncate -s "${POOL_SIZE}" "${POOL_DIR}/pool.img"
+        zpool create -o ashift=12 -O compression=lz4 -O atime=off -O xattr=sa "${POOL}" "${POOL_DIR}/pool.img"
+      fi
+    fi
+    zfs version
+    zpool get -H feature@block_cloning "${POOL}"
+    cat /sys/module/zfs/parameters/zfs_bclone_enabled 2>/dev/null || true
+    zpool list "${POOL}"
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: zfs-host-setup
+  namespace: zfs-system
+spec:
+  selector:
+    matchLabels: {app: zfs-host-setup}
+  template:
+    metadata:
+      labels: {app: zfs-host-setup}
+    spec:
+      hostPID: true
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: setup
+          image: debian:trixie-slim
+          securityContext:
+            privileged: true
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -e
+              cp /scripts/setup.sh /proc/1/root/tmp/zfs-host-setup.sh
+              nsenter -t 1 -m -u -i -n -p -- /bin/bash /tmp/zfs-host-setup.sh
+              touch /tmp/ready
+              exec sleep infinity
+          readinessProbe:
+            exec:
+              command: ["test", "-f", "/tmp/ready"]
+            periodSeconds: 5
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+      volumes:
+        - name: scripts
+          configMap:
+            name: zfs-host-setup

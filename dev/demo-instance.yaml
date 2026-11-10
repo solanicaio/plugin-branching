@@ -1,0 +1,22 @@
+apiVersion: core.openeverest.io/v1alpha1
+kind: Instance
+metadata:
+  name: pg-branching
+  namespace: branching-test
+spec:
+  providerRef:
+    name: provider-cloudnative-pg
+  version: "18.6"
+  components:
+    engine:
+      type: postgresql
+      replicas: 2
+      resources:
+        limits:
+          cpu: "1"
+          memory: 1Gi
+        requests:
+          cpu: 300m
+          memory: 1Gi
+      storage:
+        size: 2Gi

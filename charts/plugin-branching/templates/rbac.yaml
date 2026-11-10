@@ -1,0 +1,106 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "plugin-branching.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "plugin-branching.labels" . | nindent 4 }}
+---
+# Cluster-wide because database namespaces are created dynamically.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "plugin-branching.fullname" . }}
+  labels:
+    {{- include "plugin-branching.labels" . | nindent 4 }}
+rules:
+  # The plugin's own API: branches, reconciled by the backend.
+  - apiGroups: ["plugin-branching.plugins.openeverest.io"]
+    resources: ["branches"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["plugin-branching.plugins.openeverest.io"]
+    resources: ["branches/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["plugin-branching.plugins.openeverest.io"]
+    resources: ["branches/finalizers"]
+    verbs: ["update"]
+  # The branching role's generated password, and the cluster's TLS CA and
+  # application owner credentials (to list databases), read one by one.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create"]
+  # Snapshot: the PVC to snapshot and its storage class, and the standby's pod
+  # IP to wait for it to catch up and checkpoint it.
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims", "pods"]
+    verbs: ["get"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get"]
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshotclasses"]
+    verbs: ["list"]
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshots"]
+    verbs: ["get", "create", "delete"]
+  # The Instance a branch belongs to: its provider and UID for owner
+  # references. Snapshot branches are Instances the plugin creates and
+  # deletes; the API first checks the caller may create them.
+  - apiGroups: ["core.openeverest.io"]
+    resources: ["instances"]
+    verbs: ["get", "create", "delete"]
+  # CloudNativePG: the Cluster gives the endpoint, CA and replicas, and owns
+  # the branching role, a DatabaseRole the plugin declares per cluster.
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    verbs: ["get"]
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["databaseroles"]
+    verbs: ["get", "create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "plugin-branching.fullname" . }}
+  labels:
+    {{- include "plugin-branching.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "plugin-branching.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "plugin-branching.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# Leader election, so only one replica reconciles.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "plugin-branching.fullname" . }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "plugin-branching.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "plugin-branching.fullname" . }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "plugin-branching.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "plugin-branching.fullname" . }}-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "plugin-branching.fullname" . }}
+    namespace: {{ .Release.Namespace }}

@@ -1,2 +1,219 @@
 # plugin-branching
-OpenEverest plugin to do database branching on the fly
+
+OpenEverest plugin to branch databases on the fly: a writable copy of a
+database, as of now, made in seconds, to develop against, test a migration,
+debug with production-like data or give a preview environment its own
+database.
+
+Branches are declared as Kubernetes resources, `Branch`, created from the
+**Branches** tab on the instance page or with `kubectl`/GitOps. The plugin
+makes the branch, reports how it went in the status, and drops the branch
+database when the resource is deleted.
+
+Two methods, both copy-on-write when the storage allows it:
+
+- **`Clone`**: a new database in the same instance, with PostgreSQL 18's
+  `file_copy_method = clone`. On XFS, Btrfs or ZFS it takes milliseconds to
+  seconds and no extra space, whatever the size of the source.
+- **`Snapshot`**: a new single-node instance of its own, started from a
+  volume snapshot of the source (a standby's when there is one). On OpenEBS
+  ZFS LocalPV it's ready in about 20–40 seconds, whatever the size, and
+  shares the data with the source until either writes.
+
+See [docs/architecture.md](docs/architecture.md) for the design, the
+measurements and the trade-offs.
+
+| Provider | Methods |
+|---|---|
+| `provider-cloudnative-pg` | `Clone` (PostgreSQL 18+, CloudNativePG 1.30+); `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`) |
+
+## Branch
+
+```yaml
+apiVersion: plugin-branching.plugins.openeverest.io/v1alpha1
+kind: Branch
+metadata:
+  name: feature-x
+  namespace: team-a            # the instance's namespace
+spec:
+  instanceRef:
+    name: orders-db            # immutable
+  source:
+    database: app              # immutable
+  database: app_feature_x      # immutable
+  # method: Clone              # the default
+  # sourceConnections: Terminate   # or Fail
+  # deletionPolicy: Delete         # or Retain
+status:
+  phase: Ready                 # Pending | Creating | Ready | Failed | Deleting
+  database: app_feature_x
+  owner: app
+  createdAt: "2026-11-10T13:20:01Z"
+  duration: 412ms
+  terminatedConnections: 1
+```
+
+- The branch database has the same owner as its source: connect to it with
+  the source's credentials, only the database name changes.
+- PostgreSQL copies a database only while nobody else is connected to it.
+  `sourceConnections: Terminate` (the default) disconnects the source's
+  clients for the duration of the copy; `Fail` waits until the source is
+  idle.
+- Deleting the Branch drops its database (`deletionPolicy: Delete`) or
+  keeps it (`Retain`). Branches are owned by their Instance.
+- A branch can be the source of another branch.
+
+A `Snapshot` branch is an Instance:
+
+```yaml
+spec:
+  instanceRef:
+    name: orders-db
+  method: Snapshot
+  instanceName: orders-db-pr-42    # the branch Instance, in the same namespace
+```
+
+- The plugin waits for a standby to replay what the primary had when the
+  branch was requested, checkpoints it, snapshots its volume, and creates
+  the Instance from the snapshot: one node, with the source's version,
+  configuration, resources and storage, and credentials of its own. Without
+  a standby it snapshots the primary.
+- The branch Instance appears in OpenEverest like any other, and the tab
+  links to it. Deleting the Branch deletes the Instance, then the snapshot.
+- PGDATA and WAL must be on one volume (no `walStorage`), and the
+  PostgreSQL version 15 or later (to checkpoint without a superuser).
+- The snapshot is named `<instanceName>-<hash of the Branch's UID>` and
+  annotated for the branch Instance only: provider-cloudnative-pg starts an
+  Instance from a snapshot only when it's annotated for it, which users of
+  the Everest API can't do. Deleting a Branch with `deletionPolicy: Retain`
+  keeps the Instance and its snapshot. Snapshot branches are deleted with
+  their source, Instance first, then snapshot.
+
+See [examples/branch.yaml](examples/branch.yaml) and
+[examples/branch-snapshot.yaml](examples/branch-snapshot.yaml).
+
+## Storage and replicas
+
+- `Clone` shares the source's blocks only on file systems with reflinks:
+  XFS (`reflink=1`, the default of modern `mkfs.xfs`), Btrfs, ZFS 2.2+.
+  Most CSI drivers format volumes as ext4 unless the StorageClass sets
+  `csi.storage.k8s.io/fstype: xfs`; on ext4 a branch is a full copy, made by
+  the kernel.
+- Standbys replay a branch with their own `file_copy_method`. Set it in the
+  instance's PostgreSQL parameters so they clone too, otherwise they copy
+  every branch in full; the tab and the `ReplicasCopyOnWrite` condition
+  warn about it:
+
+  ```yaml
+  spec:
+    components:
+      engine:
+        parameters:
+          postgresql:
+            parameters:
+              file_copy_method: clone
+  ```
+
+## Permissions
+
+| Action (UI/API) | Requires (Everest RBAC) |
+|---|---|
+| See the Branches tab | `use` on the plugin (`plugins`, `<cluster>/plugin-branching`) |
+| List branches | `read` on the instance |
+| Create and delete branches | `read-connection` on the instance |
+| Create a Snapshot branch | also the right to create its Instance (checked with a dry run as the caller) |
+| Delete a Snapshot branch | also the right to delete its Instance (the plugin deletes it through the Everest API as the caller) |
+
+With `kubectl`, Kubernetes RBAC on `branches` applies: a `Snapshot` Branch
+has the plugin create an Instance, so grant `branches` like `instances`.
+
+The plugin branches the instances of the cluster it runs in, which Everest
+calls `main` unless the chart's `k8sCluster` value says otherwise.
+
+In the database the plugin uses neither the superuser nor the application
+owner: it declares a role, `oe_branching`, with a CloudNativePG
+`DatabaseRole` (`<cluster>-oe-branching`), with `CREATEDB`, membership in
+`pg_signal_backend` and in the owners of the databases it branches. Its
+password is generated into the Secret `<cluster>-oe-branching`. Databases
+owned by superusers or operator roles, and `postgres`, `template0` and
+`template1`, can't be branched.
+
+The controller connects to the instance from the plugin's namespace, so
+NetworkPolicies must allow that.
+
+## Installation
+
+```bash
+helm install plugin-branching charts/plugin-branching --namespace everest-system
+```
+
+Helm installs the CRD from `crds/` but never upgrades it; on upgrades apply
+it first:
+
+```bash
+kubectl apply --server-side --force-conflicts -f charts/plugin-branching/crds
+```
+
+## API
+
+Served under `/v1/clusters/{cluster}/plugins/plugin-branching` by
+everest-server. Every endpoint takes `?namespace=&instance=`.
+
+| Endpoint | Body | Returns |
+|---|---|---|
+| `GET /api/branches` | | `{branches, canManage, instance?, instanceError?}` |
+| `POST /api/branches` | Clone: `{name, sourceDatabase, database?, sourceConnections?}`; Snapshot: `{name, method: "Snapshot", instanceName?}` | `201` branch |
+| `DELETE /api/branches/{name}` | | `204` |
+
+`instance` is `{serverVersion, supported, unsupportedReason?, databases,
+replicas, replicasCopyOnWrite, methods}`; `databases` are `{name, owner,
+sizeBytes?, branchable, reason?, branch?}`; `methods` are `{method,
+supported, reason?, details?}`. `database` defaults to
+`<sourceDatabase>_<name>`, `instanceName` to `<instance>-<name>`. Errors are
+`{"error": "..."}`.
+
+## Development
+
+```bash
+npm install
+make test             # backend + frontend tests
+make generate         # DeepCopy code and the CRD from backend/api
+make build-frontend   # dist/main.js
+make lint
+```
+
+### Testing on a local k3d cluster
+
+With OpenEverest's dev cluster (`make dev-up` in the openeverest repository,
+cluster `everest-dev`) and provider-cloudnative-pg installed:
+
+```bash
+make k3d-deploy       # build, import into k3d, apply the CRD, helm upgrade --install
+kubectl create namespace branching-test
+kubectl label namespace branching-test app.kubernetes.io/managed-by=everest
+kubectl apply -f dev/demo-instance.yaml
+kubectl apply -f examples/branch.yaml
+kubectl -n branching-test get branches
+```
+
+For a remote cluster, `make dev-registry` and `make dev-deploy` push the
+image to a throwaway in-cluster registry instead.
+
+### Copy-on-write lab on ZFS
+
+[dev/zfs](dev/zfs) sets up what the `Snapshot` method needs on a cluster
+with Debian nodes, such as LKE (see [Instance branches on
+ZFS](docs/architecture.md#instance-branches-on-zfs)). Lab only: it installs
+ZFS on the nodes' host OS and backs the pool with a file on their disk.
+
+```bash
+kubectl apply -f dev/zfs/zfs-host-setup.yaml      # zfs-dkms + pool on every node
+kubectl -n zfs-system rollout status ds/zfs-host-setup --timeout=20m
+helm repo add openebs-zfslocalpv https://openebs.github.io/zfs-localpv
+helm install zfs-localpv openebs-zfslocalpv/zfs-localpv -n openebs --create-namespace
+kubectl apply -f dev/zfs/storageclass.yaml        # StorageClass + VolumeSnapshotClass
+helm install cnpg cnpg/cloudnative-pg -n cnpg-system --create-namespace
+kubectl apply -f dev/zfs/source-cluster.yaml      # PG 18, primary + standby on ZFS
+kubectl -n branch-lab exec src-2 -c postgres -- psql -c checkpoint
+kubectl apply -f dev/zfs/branch-cluster.yaml      # snapshot + branch cluster
+```

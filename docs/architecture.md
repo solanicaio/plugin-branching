@@ -1,0 +1,487 @@
+# Architecture
+
+plugin-branching lets OpenEverest users branch a database: get a writable
+copy of it, as of now, in seconds, to develop against, test a migration,
+debug with production-like data or give a preview environment its own
+database. Branches are declared as Kubernetes resources, `Branch`, created
+from the **Branches** tab on the instance page or with `kubectl`/GitOps.
+
+This document describes the architecture, the branching methods, and the
+first one implemented: **PostgreSQL 18 clone** (`method: Clone`).
+
+## Goals
+
+- **Fast and cheap.** A branch takes seconds and, where the storage allows
+  it, no extra space until it diverges from its source.
+- **Declarative.** A branch is a Kubernetes resource with a status; deleting
+  it removes the branch. The UI is a client of the same resources.
+- **Least privilege.** The plugin needs neither superuser access to the
+  database nor the instance's admin credentials.
+- **Several methods behind one resource.** Methods differ in isolation, cost
+  and requirements; the `Branch` resource and the UI stay the same.
+
+Non-goals for now: merging branches back, schema diffs, compute isolation
+for `Clone` branches (use another method, see [Methods](#methods)).
+
+## Methods
+
+| Method | A branch is | Speed | Extra space | Isolation | Requirements | Status |
+|---|---|---|---|---|---|---|
+| `Clone` | a new database in the **same instance** | milliseconds to seconds on copy-on-write storage, whatever the size | none until the data diverges, on copy-on-write storage | shares the instance's CPU, memory, connections and roles | PostgreSQL 18; a copy-on-write file system for the speed | **implemented** |
+| `Snapshot` | a new single-node **Instance** started from a ZFS snapshot of the source's volume | ~20–25 s, whatever the size (measured, see [Instance branches on ZFS](#instance-branches-on-zfs)) | none until the data diverges | own pods, CPU, memory and configuration; same node as the snapshotted volume | a VolumeSnapshotClass for the instance's storage (copy-on-write, such as OpenEBS ZFS LocalPV, for the speed); provider-cloudnative-pg with `bootstrap.volumeSnapshot` | **implemented** |
+| `Backup` | a new **Instance** restored from a backup (`Instance.spec.dataSource`), optionally to a point in time | minutes to hours, proportional to the size | a full copy | full | backup storage and a backup of the source | planned |
+
+`Clone` is the lightest: for a developer or a CI job, a branch is just
+another database name on the same server. `Snapshot` makes a separate
+Instance, for branches that need their own resources or mustn't affect the
+source's performance, as fast as `Clone` on storage with snapshots and clones
+that are copy-on-write. `Backup` works on any storage, at the price of a
+full copy.
+
+Volume-level clones that copy the data, such as Linode Block Storage's
+(up to 15 minutes), don't qualify as branching: `Snapshot` needs the
+storage to clone without copying.
+
+## Components
+
+```mermaid
+flowchart LR
+  UI["Branches tab"] -->|user token| ES[everest-server<br/>plugin proxy]
+  ES --> API[plugin API]
+  API -->|authorize as the user| EV[Everest API]
+  API -->|Branch| K8S[(Kubernetes)]
+  CLI[kubectl / GitOps] --> K8S
+  K8S --> CTRL[plugin controller]
+  CTRL -->|"DatabaseRole oe_branching"| CNPG[CloudNativePG operator]
+  CNPG -->|CREATE ROLE, GRANT| DB[(PostgreSQL 18)]
+  CTRL -->|"CREATE DATABASE … TEMPLATE … STRATEGY FILE_COPY<br/>DROP DATABASE … WITH (FORCE)"| DB
+```
+
+One Go binary in one Deployment, like plugin-user-management:
+
+- **API** for the UI, mounted by everest-server under
+  `/v1/clusters/{cluster}/plugins/plugin-branching`. It authorizes every
+  request against the Everest API **with the caller's token**, then creates,
+  lists or deletes `Branch` resources. It doesn't create or drop databases
+  itself: that's the controller's job, so the UI and GitOps behave the same.
+  It reads the instance's database list, as the application owner, to offer
+  sources.
+- **Controller** (controller-runtime, leader-elected) reconciling `Branch`es.
+  It picks the **engine** for the instance's provider and the branch's
+  method, and hands the branch to it.
+- **Frontend bundle** (`main.js`), embedded in the binary and served at
+  `/main.js`: a `clusterDetailTab` for the supported providers.
+
+### Engines
+
+An engine implements one method for one provider
+([backend/internal/engine/engine.go](../backend/internal/engine/engine.go)):
+
+```go
+type Engine interface {
+    // Create makes the branch. It calls hooks.BeforeCreate right before it
+    // changes anything, so the controller can persist that it's creating.
+    Create(ctx, Target, *v1alpha1.Branch, Hooks) (Result, error)
+    // Observe reports whether the branch made earlier still exists.
+    Observe(ctx, Target, *v1alpha1.Branch) error
+    // Delete removes the branch.
+    Delete(ctx, Target, *v1alpha1.Branch) error
+    // Info describes the instance for the UI: version, databases, hints.
+    Info(ctx, Target) (InstanceInfo, error)
+}
+```
+
+Errors are either `*engine.PendingError` (retried: the cluster isn't ready,
+the role isn't applied yet, the source is busy) or `*engine.FailedError`
+(the branch can't be made as declared). Engines are keyed by provider and
+method. The first one is `provider-cloudnative-pg` × `Clone`. `Clone` can be
+implemented for other PostgreSQL providers (Percona PostgreSQL) the same
+way, and `Snapshot`/`Backup` by creating an `Instance`.
+
+## The Branch resource
+
+```yaml
+apiVersion: plugin-branching.plugins.openeverest.io/v1alpha1
+kind: Branch
+metadata:
+  name: feature-x
+  namespace: team-a                 # the instance's namespace
+spec:
+  instanceRef:
+    name: orders-db                 # immutable
+  method: Clone                     # immutable; the default
+  source:
+    database: app                   # immutable
+  database: app_feature_x           # immutable
+  sourceConnections: Terminate      # Terminate (default) | Fail
+  deletionPolicy: Delete            # Delete (default) | Retain
+status:
+  phase: Ready                      # Pending | Creating | Ready | Failed | Deleting
+  database: app_feature_x
+  databaseOID: 16455
+  owner: app
+  createStartedAt: "2026-11-10T11:59:59Z"
+  createdAt: "2026-11-10T12:00:00Z" # the branch point
+  copyMethod: clone                 # file_copy_method on the primary
+  duration: 412ms
+  terminatedConnections: 1
+  conditions:
+    - {type: Ready, status: "True", reason: Created}
+    - {type: ReplicasCopyOnWrite, status: "False", reason: StandbysCopy}
+```
+
+- A `Branch` is owned by its Instance, so deleting the instance deletes its
+  branches.
+- Deleting a `Branch` drops its database (`deletionPolicy: Delete`, finalizer
+  `plugin-branching.plugins.openeverest.io/drop-database`) or leaves it
+  (`Retain`).
+- A branch can be the source of another branch.
+- The branch database has the **same owner as its source**, so whoever uses
+  the source uses the branch with the same credentials: only the database
+  name changes.
+
+A `Snapshot` branch names the Instance it makes instead of a database:
+
+```yaml
+spec:
+  instanceRef:
+    name: orders-db
+  method: Snapshot
+  instanceName: orders-db-pr-42     # immutable; the branch Instance and its VolumeSnapshot
+status:
+  phase: Ready                      # Creating while it waits for the standby, snapshot and instance
+  instance: orders-db-pr-42
+  volumeSnapshot: orders-db-pr-42
+  snapshotSource: orders-db-2       # the PVC snapshotted: a standby's
+  targetLSN: 1/53E25F88             # what the standby replayed before its snapshot
+  createdAt: "2026-11-10T18:50:50Z" # the snapshot's time: the branch point
+  duration: 38.876s
+```
+
+The branch Instance and its VolumeSnapshot are labeled with the Branch's
+UID; the plugin never deletes an Instance or snapshot without that label.
+They have no owner reference: the finalizer deletes the Instance, then the
+snapshot (storage that clones can't drop a snapshot with clones), and keeps
+both with `deletionPolicy: Retain`. A Snapshot branch is deleted with its
+source Instance too, since its volume is a clone of the source's.
+
+The snapshot is named `<instanceName>-<hash of the Branch's UID>` and
+annotated `provider-cloudnative-pg.openeverest.io/bootstrap-instance:
+<instanceName>`. Everest authorizes an Instance's `spec.dataSource`, not its
+engine parameters, so the provider only starts an Instance from a snapshot
+annotated for it: users of the Everest API can't annotate snapshots, and
+can't guess the name of one to race the plugin for it.
+
+## The PostgreSQL 18 clone method
+
+PostgreSQL has long been able to create a database from another one
+(`CREATE DATABASE … TEMPLATE src`). PostgreSQL 18 adds `file_copy_method =
+clone`: with `STRATEGY FILE_COPY`, the server copies the source's files with
+`copy_file_range()` on Linux, which lets copy-on-write file systems share
+the blocks instead of copying them.
+
+Measured on PostgreSQL 18.6 with a 985 MB database on XFS:
+
+| Statement | Time | Extra space |
+|---|---|---|
+| `STRATEGY FILE_COPY`, `file_copy_method = copy` | 7.5 s | +984 MB |
+| `STRATEGY FILE_COPY`, `file_copy_method = clone` | **55 ms** | **+0 MB** |
+| `STRATEGY WAL_LOG` (the default) | 15 s | +984 MB, and as much WAL |
+
+`file_copy_method` is a user-level setting, so the plugin sets it in its own
+session: the instance needs no restart and no configuration change.
+
+### What the controller does
+
+1. **Preflight.** The CloudNativePG `Cluster` (named after the Instance) is
+   ready, the server is PostgreSQL 18 or later, the source database exists,
+   isn't `postgres`, `template0` or `template1` and isn't owned by a superuser
+   or an operator role, and the branch's database name is free.
+2. **Ensure the branching role** (see [Privileges](#privileges)) is a member
+   of the source's owner, and wait until the operator has applied it.
+3. Mark the branch `Creating` and record `status.createStartedAt`,
+   persisted before changing anything and never cleared, so that a retry
+   after a crash or a timeout recognizes its own database.
+4. Connect to the primary (`<cluster>-rw`, TLS verified against the
+   cluster's CA) as the branching role, to the `postgres` database, and run:
+
+   ```sql
+   SET file_copy_method = clone;
+   SELECT pg_terminate_backend(pid)               -- sourceConnections: Terminate
+     FROM pg_stat_activity WHERE datname = 'app' AND pid <> pg_backend_pid();
+   CREATE DATABASE "app_feature_x" TEMPLATE "app" STRATEGY FILE_COPY OWNER "app";
+   COMMENT ON DATABASE "app_feature_x" IS 'openeverest-branch:<Branch UID>';
+   ```
+
+   `CREATE DATABASE` waits up to 5 seconds for terminated sessions to exit.
+   If a client reconnects in between, it fails with *source database is
+   being accessed by other users*; the controller terminates and retries a
+   few times, then reports `SourceBusy` and retries later.
+5. Record the database's OID, the branch point, the duration and the copy
+   method in the status, and set `Ready`.
+
+Deleting runs `DROP DATABASE … WITH (FORCE)`, only when the database with
+the branch's name still has the OID recorded in the status: the controller
+never drops a database it didn't create.
+
+### Branching a live database
+
+`CREATE DATABASE … TEMPLATE` requires that **no other session is connected
+to the source**, and locks new connections out while it copies. So branching
+a database applications use disconnects them for the duration of the clone:
+milliseconds on copy-on-write storage, as long as a full copy otherwise.
+Connection pools reconnect; open transactions are rolled back.
+
+- `sourceConnections: Terminate` (default) terminates the source's sessions
+  first.
+- `sourceConnections: Fail` never disconnects anyone: the branch stays
+  `Pending` with `SourceBusy` while the source is in use. Use it when clients
+  must not be interrupted, and branch when the source is idle or use another
+  method.
+
+The branching role can't terminate superusers' sessions. The CloudNativePG
+instance manager doesn't keep connections to application databases, so in
+practice they don't block branching.
+
+### Checkpoints
+
+`STRATEGY FILE_COPY` forces a checkpoint before and after the copy, so the
+files on disk are consistent. On a server with many dirty buffers that first
+checkpoint is the slowest part of a branch, and it adds I/O to the instance.
+
+### Storage
+
+`file_copy_method = clone` shares blocks only on file systems with reflinks:
+**XFS** (formatted with `reflink=1`, the default of modern `mkfs.xfs`),
+**Btrfs**, **ZFS** 2.2+ (with block cloning) and bcachefs. On ext4 the
+kernel copies the data: faster than a copy through PostgreSQL, but
+proportional to the size, and taking the space.
+
+Most CSI drivers format volumes as ext4 unless the StorageClass asks for
+another file system (`csi.storage.k8s.io/fstype: xfs`). For instant
+branches, give PostgreSQL instances an XFS StorageClass.
+
+### Replicas
+
+`STRATEGY FILE_COPY` writes one WAL record per tablespace, and standbys
+replay it by copying the directory themselves **with their own
+`file_copy_method`**, from their configuration, not the setting of the
+session that made the branch. Unless the instance sets `file_copy_method:
+clone` in its PostgreSQL parameters, every standby makes a full copy and
+replication lags while it does. The controller reports it in the
+`ReplicasCopyOnWrite` condition.
+
+### Privileges
+
+The plugin uses neither the superuser (CloudNativePG disables superuser
+access by default) nor the application owner to make branches. It declares
+one role per instance, with a CloudNativePG `DatabaseRole` named
+`<cluster>-oe-branching`:
+
+```yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+spec:
+  cluster: {name: orders-db}
+  name: oe_branching
+  login: true
+  createdb: true                 # CREATE DATABASE
+  inRoles:
+    - pg_signal_backend          # terminate the source's sessions
+    - app                        # owners of the branched databases
+  passwordSecret: {name: orders-db-oe-branching}
+  databaseRoleReclaimPolicy: delete
+```
+
+- `CREATEDB` lets it create databases. Copying a database that isn't a
+  template requires owning it, and `OWNER app` requires being able to `SET
+  ROLE app`: membership in the source's owner gives both. The controller
+  adds the owner of each database it branches to `inRoles`, never a
+  superuser or an operator role.
+- `pg_signal_backend` lets it terminate other sessions, except superusers'.
+- The plugin generates the password into a Secret labeled `cnpg.io/reload`.
+  The `DatabaseRole` and the Secret are owned by the `Cluster`, so they go
+  away with it.
+
+Being a member of a database's owner is owning that database: the plugin's
+access is limited to the databases users branched, and creating databases.
+Memberships aren't revoked when branches are deleted, but memberships in
+roles that no longer exist are dropped from `inRoles`: the operator grants
+them all in one transaction, so a dropped role would block the others.
+
+### Interplay with the provider and other plugins
+
+- Branch databases aren't declared as CloudNativePG `Database` resources:
+  the operator runs `CREATE DATABASE` without `STRATEGY` and couldn't clone.
+- plugin-user-management lists branch databases as unmanaged databases. Its
+  grants inside the database are copied with the data; database-level
+  `CONNECT` grants aren't (PostgreSQL doesn't copy a database's ACL).
+- `oe_branching` is declared by a `DatabaseRole`, so plugin-user-management
+  lists it as a system user and never declares a user with that name.
+
+## Instance branches on ZFS
+
+A `Snapshot` branch is a new Instance whose volume is a ZFS clone of the
+source's: created in about a second whatever the size, sharing every block
+with the source until either side writes. Measured on LKE (3 ×
+`g8-dedicated-8-4`, Debian 13, ZFS 2.3.9, OpenEBS ZFS LocalPV 2.11.2,
+CloudNativePG 1.30.1, PostgreSQL 18.6) with a 12 GB pgbench database
+(5.2 GB on disk with lz4), on the lab setup in [dev/zfs](../dev/zfs).
+
+### How a branch is made
+
+```mermaid
+sequenceDiagram
+  participant C as plugin controller
+  participant S as source standby (or primary)
+  participant K as Kubernetes / ZFS LocalPV
+  participant P as provider + CloudNativePG
+  C->>S: wait until replay_lsn ≥ primary's LSN at request time
+  C->>S: CHECKPOINT (a restartpoint on a standby)
+  C->>K: VolumeSnapshot of the instance's PVC (zfs snapshot, atomic)
+  C->>P: Instance, 1 node, same size and storage class, bootstrapped from the snapshot
+  P->>K: PVC from the snapshot (zfs clone, same node)
+  P->>P: PostgreSQL starts: crash recovery from the snapshot's pg_wal
+```
+
+1. **Snapshot the standby when there is one.** Its restartpoint costs the
+   primary nothing, the snapshot pins blocks on the standby's node, and the
+   branch runs there, away from the primary. The plugin first waits until
+   the standby has replayed the primary's WAL as of the request, so the
+   branch has everything committed before it. Without a standby, it
+   snapshots the primary.
+2. **Checkpoint first.** A ZFS snapshot is crash-consistent, and
+   CloudNativePG starts an instance from a snapshot that has no
+   `backup_label` by running crash recovery from the snapshot's `pg_wal`,
+   with no WAL archive. What the branch replays is the WAL since the last
+   checkpoint, so a `CHECKPOINT` right before the snapshot keeps it short.
+   The branching role needs `pg_checkpoint`, so PostgreSQL 15 or later.
+3. **One volume.** The atomicity comes from one ZFS snapshot of one
+   dataset: instances with a separate WAL volume (`walStorage`) need
+   `pg_backup_start`/`pg_backup_stop` and a WAL archive instead, and are
+   not supported by this method.
+4. **The branch Instance** has 1 node and the source's provider, version,
+   topology, engine resources, configuration and storage class and size
+   (ZFS LocalPV clones can't be resized); backups, the proxy, synchronous
+   replication and the data source are left out. It starts from the
+   snapshot with the provider's `bootstrap.volumeSnapshot.name` engine
+   parameter, which renders CloudNativePG's
+   `bootstrap.recovery.volumeSnapshots.storage` with no `source`.
+5. **Deleting** the branch deletes its Instance, then the VolumeSnapshot.
+   ZFS can't destroy a snapshot that has clones; ZFS LocalPV retries until
+   the clone is gone, but the VolumeSnapshot disappears from Kubernetes
+   right away, so the order matters for accounting.
+
+### Measured
+
+| Case | Checkpoint | Snapshot | Branch ready¹ | Branch's own space |
+|---|---|---|---|---|
+| Standby of an idle source | 1.2 s (restartpoint) | 3.1 s | **21 s** | ~5 MB |
+| Primary of an idle source | 13.8 s² | 3.2 s | **20 s** (PostgreSQL accepting connections after 10 s) | 5 MB of 5.2 GB |
+| Primary under 1,700 tps, no checkpoint | — | 3.7 s | 131 s: 102 s replaying 3.9 GB of WAL, 10 s end-of-recovery checkpoint | 1.6 GB |
+| Primary under 1,700 tps, checkpoint first | 30 s | 3.2 s | 41 s: 13 s replay, 12 s checkpoint | 330 MB |
+
+¹ From creating the `Cluster` to its `Ready` condition. Of the ~20 s, the
+volume clone takes about 1 s, CloudNativePG's snapshot-recovery job about
+8 s, starting PostgreSQL 1–2 s; the rest is the operator noticing readiness.
+² Buffers dirtied by a pgbench run that had just ended; on a source idle
+for longer it's instant.
+
+Through OpenEverest with the plugin (`POST /api/branches` to the branch
+Instance `Ready`), a 3 GB source with a standby under 1,900 tps of pgbench:
+**35–39 s**. The first branch of an instance also waits ~4 s for the
+operator to create the branching role. Deleting the branch (Instance,
+snapshot, ZFS clone) takes ~5 s. The Clone method on the same instance:
+1.4 s, with standbys cloning too.
+
+- Branch contents match the source at the snapshot exactly, writes to the
+  branch don't reach the source, and the source keeps replicating.
+- CloudNativePG gives the branch its own `app` credentials: the source's
+  password doesn't work on it, so a branch has its own connection Secret.
+- The branch has the source's system identifier. Its backups must not go
+  to the source's backup path (CloudNativePG names it after the cluster,
+  so they don't by default).
+- Under heavy writes the cost is the disk, not ZFS: the checkpoint before
+  the snapshot and the branch's end-of-recovery checkpoint write what's
+  dirty. Snapshotting a standby keeps that off the primary.
+- **Space** is shared both ways: the branch owns only what it writes, and
+  the source's blocks that change after the snapshot stay allocated while
+  the branch exists (6.6 GB here after 600,000 pgbench transactions), so
+  branches need a lifetime.
+- **Replicas** of a branch can't be clones: a ZFS clone lives on its
+  source's node, and CloudNativePG creates a branch's replica with
+  `pg_basebackup` on another node (4 minutes and a full copy of the 12 GB
+  here). Branches are single-node.
+- **Placement**: the branch runs on the snapshotted volume's node and
+  needs room there. With `WaitForFirstConsumer` the scheduler's first pick
+  can be another node; the volume binding fails once and the pod is
+  rescheduled on the right one, a few seconds.
+- `Clone` works on ZFS too: with `file_copy_method: clone`, the 12 GB
+  database was cloned in 5.1 s (mostly the two checkpoints), sharing 3.4 GB
+  through ZFS block cloning (`zfs_bclone_enabled=1`, the default in 2.3),
+  on the standby as well.
+
+### Requirements
+
+- ZFS on the nodes. On LKE the lab installs `zfs-dkms` from Debian contrib
+  with a privileged DaemonSet (about 2.5 minutes per node) and backs the
+  pool with a file on the node's disk; production nodes need an image with
+  ZFS and a dedicated disk, and lose their volumes when recycled.
+- OpenEBS ZFS LocalPV with a thin-provisioned StorageClass
+  (`thinprovision: "yes"`, otherwise every clone reserves its full size) and
+  a VolumeSnapshotClass.
+- Instances on that StorageClass, PGDATA and WAL on one volume.
+- Provider support for bootstrapping from a VolumeSnapshot.
+
+## API
+
+Served under `/v1/clusters/{cluster}/plugins/plugin-branching`. Every
+endpoint takes `?namespace=&instance=`.
+
+| Endpoint | Body | Returns |
+|---|---|---|
+| `GET /api/branches` | | `{branches, canManage, instance?, instanceError?}`; `instance.methods` tells which methods can branch the instance, and why not |
+| `POST /api/branches` | Clone: `{name, sourceDatabase, database?, sourceConnections?}`; Snapshot: `{name, method: "Snapshot", instanceName?}` | `201` branch |
+| `DELETE /api/branches/{name}` | | `204` |
+
+| Action | Requires (Everest RBAC) |
+|---|---|
+| See the tab | `use` on the plugin |
+| List branches | `read` on the instance |
+| Create and delete branches | `read-connection` on the instance: a branch copies the source's data, which whoever can read the instance's credentials can already do |
+| Create a Snapshot branch | also the right to create that Instance: the API dry-runs its creation through the Everest API as the caller, which also runs the provider's admission checks |
+| Delete a Snapshot branch | also the right to delete its Instance: the API deletes it through the Everest API as the caller, then the Branch |
+
+Snapshot branches are Instances created by the plugin's service account.
+With `kubectl`, Kubernetes RBAC on `branches` applies instead: whoever may
+create a `Branch` may have an Instance made, so grant it like `instances`.
+
+The plugin acts on the cluster it runs in, so requests for another
+`k8sCluster` are refused (chart value `k8sCluster`, default `main`).
+
+## Failure handling
+
+| Situation | Result |
+|---|---|
+| Not PostgreSQL 18 | `Failed`, `UnsupportedVersion` |
+| Source missing, a system database, or owned by a superuser or operator role | `Failed`, `InvalidSource` |
+| The branch's database name is taken | `Failed`, `DatabaseExists` |
+| Source in use with `sourceConnections: Fail`, or clients reconnect faster than the retries | `Pending`, `SourceBusy`, retried with backoff |
+| Cluster not ready, role not applied yet | `Pending`, retried |
+| Crash or timeout between `CREATE DATABASE` and the status update | the next reconcile finds the database with the branch's comment, or without a comment once `createStartedAt` is set, and adopts it; deleting the Branch drops a database that has its comment |
+| Branch database dropped by hand | `Failed`, `DatabaseMissing`; deleting the `Branch` then succeeds |
+
+## Roadmap
+
+1. `Clone` for CloudNativePG: resource, controller, API, tab (done).
+2. `Snapshot` on ZFS LocalPV (done): the provider accepts a VolumeSnapshot
+   as an Instance's data source; the plugin snapshots the standby (or
+   primary) after a checkpoint, creates the branch Instance, and deletes
+   both in order. Next: branch expiry, since branches pin the source's
+   space, and resource overrides for branch instances.
+3. Preflight hints: copy-on-write storage (the volume's file system or
+   storage class).
+4. `Clone` for Percona PostgreSQL.
+5. `Backup`: a new Instance from `Instance.spec.dataSource`, with
+   point-in-time recovery, for storage without copy-on-write snapshots.
+6. Resetting a branch to its source.

@@ -1,0 +1,29 @@
+import { QueryClient } from '@tanstack/react-query';
+import type { ClusterDetailTabProps, PluginRegisterFn } from '@openeverest/plugin-sdk';
+import { PluginRoot } from 'components/plugin-root/plugin-root';
+import { BranchesTab } from 'components/branches-tab/branches-tab';
+import { Messages } from 'components/branches-tab/branches-tab.messages';
+
+const TAB_PATH = 'branches';
+// Providers the backend has a branching engine for.
+const SUPPORTED_PROVIDERS = ['provider-cloudnative-pg'];
+
+const register: PluginRegisterFn = (api) => {
+  const queryClient = new QueryClient();
+
+  const BranchesTabExtension = ({ namespace, instanceName }: ClusterDetailTabProps) => (
+    <PluginRoot api={api} queryClient={queryClient}>
+      <BranchesTab namespace={namespace} instanceName={instanceName} />
+    </PluginRoot>
+  );
+
+  api.registerExtension({
+    type: 'clusterDetailTab',
+    label: Messages.tabLabel,
+    path: TAB_PATH,
+    component: BranchesTabExtension,
+    providers: SUPPORTED_PROVIDERS,
+  });
+};
+
+export default register;
