@@ -94,9 +94,17 @@ type Engine interface {
 Errors are either `*engine.PendingError` (retried: the cluster isn't ready,
 the role isn't applied yet, the source is busy) or `*engine.FailedError`
 (the branch can't be made as declared). Engines are keyed by provider and
-method. The first one is `provider-cloudnative-pg` × `Clone`. `Clone` can be
-implemented for other PostgreSQL providers (Percona PostgreSQL) the same
-way, and `Snapshot`/`Backup` by creating an `Instance`.
+method: `provider-cloudnative-pg` × `Clone` and `Snapshot`, and
+`provider-mariadb` × `Snapshot`. `Clone` can be implemented for other
+PostgreSQL providers (Percona PostgreSQL) the same way, and
+`Snapshot`/`Backup` by creating an `Instance`.
+
+What `Snapshot` engines share is in `internal/engine/volume`: VolumeSnapshots
+of PVCs, their classes, and swapping a set of PVCs for ones made from
+snapshots while the database is stopped (`SwapVolumes`), retaining the old
+volumes snapshots still need. An engine only says how its operator stops,
+starts and reports readiness (`volume.Workload`): CloudNativePG hibernates
+the Cluster, mariadb-operator is paused and its StatefulSet scaled to 0.
 
 ## The Branch resource
 
@@ -559,6 +567,71 @@ instances; the snapshots and clones themselves take a second or two.
   (openeverest/openeverest#3509) and the provider can restore in place and
   into another instance.
 
+## MariaDB instance branches
+
+`provider-mariadb` × `Snapshot`
+([backend/internal/engine/mariadb](../backend/internal/engine/mariadb)), on
+the provider's `bootstrap.volumeSnapshot.name` parameter, which renders the
+operator's `bootstrapFrom.volumeSnapshotRef` and requires the snapshot to be
+annotated `provider-mariadb.openeverest.io/bootstrap-instance`.
+
+- **What to snapshot.** Replication: a ready replica, once
+  `MASTER_GTID_WAIT` says it applied the primary's `gtid_binlog_pos` as of
+  the request (recorded in the Branch's `targetLSN`). Galera: the last ready
+  node, after a read with `wsrep_sync_wait = 1`. Standalone: the node. The
+  snapshot is crash-consistent: InnoDB recovers it as after a crash, with no
+  lock on the source.
+- **The branch** is a standalone Instance with the source's engine
+  configuration (`tls.galeraSSTEnabled` dropped); proxies and monitoring
+  are left out. Once it runs, the plugin runs `RESET SLAVE ALL` on it: a
+  replica's data holds the source's replication settings and `repl` user,
+  and `START SLAVE` would otherwise connect the branch to production.
+- **Root's password travels with the data** (`mysql.global_priv`), and
+  mariadb-operator's probes and SQL connect as root. The plugin records the
+  root password with each snapshot (`<snapshot>-root`, a Secret the
+  VolumeSnapshot owns). provider-mariadb starts a branch with the source's
+  root password, then replaces it once the MariaDB is ready and keeps the
+  Instance `Provisioning` until the pods run with the new one. For a swap,
+  the plugin sets the snapshot's root password on the instance's Secret and
+  the operator's copy (`internal-<name>`) while it's stopped, and asks
+  provider-mariadb to replace it when the data is another instance's
+  (reset, promote). The plugin connects as root for its SQL: a
+  least-privilege user would itself travel with the data, and the plugin
+  manages root's password anyway.
+- **Users, grants, databases.** The operator applies its `User`, `Grant`
+  and `Database` resources every 10 hours; after a swap the plugin
+  annotates them so it applies them to the new data at once: the instance's
+  user keeps its password, and a rolled-back instance gets back users made
+  since the restore point.
+- **Stopping.** mariadb-operator has no hibernation
+  (mariadb-operator/mariadb-operator#2028 asks for one, with
+  CloudNativePG's annotation as the model). The plugin sets the MariaDB's
+  `spec.suspend` (the provider doesn't own it) and scales the StatefulSet to
+  0, then scales it back and resumes. The MariaDB's status is stale while
+  the operator is paused: the swap is done once every pod is ready.
+- **Promote** puts a clone of the branch on every node of the source (the
+  operator can't rebuild replicas without backup storage); the operator
+  reconfigures replication on start. On node-local copy-on-write storage
+  they all run on the branch's node: it needs room for them. Rolling back to
+  the restore point taken first puts each node back on its own volume.
+
+Measured on LKE (ZFS LocalPV, mariadb-operator 26.10.2, MariaDB 12.3), a
+2-node replication instance with 4.5 GB:
+
+| | Took |
+|---|---|
+| Branch | 67–72 s, of which about 30 s replacing the root password |
+| Reset | 55–60 s |
+| Restore point | 6 s |
+| Rollback | 50–80 s |
+| Promote | about 80 s once the branch's node had room |
+| Undo a promotion (rollback) | 52 s |
+
+Rolling back a Galera cluster (lab, by hand) took 175 s: no node is safe to
+bootstrap from crash-consistent snapshots, so the operator's Galera
+recovery bootstraps the cluster; a hibernation that stops nodes in order
+would avoid it.
+
 ## API
 
 Served under `/v1/clusters/{cluster}/plugins/plugin-branching`. Every
@@ -621,3 +694,9 @@ The plugin acts on the cluster it runs in, so requests for another
 6. Reset, restore points, rollback and promote (done, both methods).
 7. Restore points as OpenEverest backups, once backup storage can be a
    VolumeSnapshotClass and the provider restores in place.
+8. `Snapshot` for provider-mariadb (done), with reset, restore points,
+   rollback and promote. Next: the operator's hibernation once it exists,
+   and rebuilding a promoted instance's replicas on their own nodes when it
+   has backup storage.
+9. Swaps through `Instance.spec.suspend` (openeverest/openeverest#3591)
+   once providers implement it, instead of operator-specific stops.

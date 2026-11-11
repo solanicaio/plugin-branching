@@ -24,8 +24,8 @@ const (
 	// checkpointRole lets the role run CHECKPOINT (PostgreSQL 15+).
 	checkpointRole = "pg_checkpoint"
 	// ManagedByLabel marks the objects the plugin creates.
-	ManagedByLabel = "app.kubernetes.io/managed-by"
-	managedBy      = "plugin-branching"
+	ManagedByLabel = engine.ManagedByLabel
+	managedBy      = engine.ManagedBy
 	reloadLabel    = "cnpg.io/reload"
 	passwordLength = 32
 	passwordChars  = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"

@@ -22,7 +22,7 @@ export const Messages = {
   snapshotDetails: (details: Record<string, string>) =>
     [
       details.standby === 'true'
-        ? `Snapshots the standby ${details.snapshotSource}, after it has caught up, so the primary isn't touched.`
+        ? `Snapshots the replica ${details.snapshotSource}, after it has caught up, so the primary isn't touched.`
         : `Snapshots the primary ${details.snapshotSource} after a checkpoint.`,
       details.copyOnWrite === 'true'
         ? 'The storage clones it without copying: ready in seconds, sharing the data until it diverges.'
@@ -67,7 +67,7 @@ export const Messages = {
   promote: {
     title: (name: string, instance: string) => `Promote branch ${name} into ${instance}?`,
     Snapshot: (instance: string, branchInstance: string) =>
-      `The data of instance ${instance} is replaced with that of ${branchInstance}. A restore point of ${instance} is taken first, to undo it. ${instance} restarts (about 30–45 seconds) and keeps its endpoint and credentials; its standbys are rebuilt from the new data.`,
+      `The data of instance ${instance} is replaced with that of ${branchInstance}. A restore point of ${instance} is taken first, to undo it. ${instance} restarts (about 30–45 seconds) and keeps its endpoint and user credentials; its replicas get the new data too.`,
     Clone: (database: string, branchDatabase: string) =>
       `Database ${database} is replaced with ${branchDatabase}. A restore point of ${database} is taken first, to undo it. Its sessions are disconnected.`,
   },

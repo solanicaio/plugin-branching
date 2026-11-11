@@ -2,48 +2,36 @@ package cnpg
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/solanicaio/plugin-branching/backend/api/v1alpha1"
 	"github.com/solanicaio/plugin-branching/backend/internal/engine"
+	"github.com/solanicaio/plugin-branching/backend/internal/engine/volume"
 )
 
 var (
-	VolumeSnapshotGVK      = schema.GroupVersionKind{Group: "snapshot.storage.k8s.io", Version: "v1", Kind: "VolumeSnapshot"}
-	VolumeSnapshotClassGVK = schema.GroupVersionKind{Group: "snapshot.storage.k8s.io", Version: "v1", Kind: "VolumeSnapshotClass"}
+	VolumeSnapshotGVK      = volume.SnapshotGVK
+	VolumeSnapshotClassGVK = volume.SnapshotClassGVK
 )
 
 const (
-	defaultSnapshotClassAnnotation = "snapshot.storage.kubernetes.io/is-default-class"
-	instancePhaseReady             = "Ready"
-	instancePhaseFailed            = "Failed"
+	instancePhaseReady  = "Ready"
+	instancePhaseFailed = "Failed"
 )
 
 // BootstrapInstanceAnnotation is provider-cloudnative-pg's authorization for
 // a VolumeSnapshot to start the Instance it names: Everest users can't set it.
 const BootstrapInstanceAnnotation = "provider-cloudnative-pg.openeverest.io/bootstrap-instance"
 
-// SnapshotName names a branch's VolumeSnapshot after its Instance and a hash
-// of the Branch's UID, which users of the Everest API can't see: they can't
-// guess it to start an Instance of their own from it.
-func SnapshotName(branch *v1alpha1.Branch) string {
-	sum := sha256.Sum256([]byte(branch.UID))
-	return branch.Spec.InstanceName + "-" + hex.EncodeToString(sum[:])[:8]
-}
-
-// copyOnWriteDrivers clone a snapshot into a volume without copying it.
-var copyOnWriteDrivers = map[string]bool{"zfs.csi.openebs.io": true}
+// SnapshotName names a branch's VolumeSnapshot.
+func SnapshotName(branch *v1alpha1.Branch) string { return engine.SnapshotName(branch) }
 
 // SnapshotEngine makes Snapshot branches: a single-node Instance started
 // from a VolumeSnapshot of the source's volume, a standby's when there is
@@ -69,7 +57,7 @@ func (e *SnapshotEngine) BranchInstance(source *unstructured.Unstructured, name 
 func (e *SnapshotEngine) Create(ctx context.Context, target engine.Target, branch *v1alpha1.Branch, hooks engine.Hooks) (engine.Result, error) {
 	name := branch.Spec.InstanceName
 	uid := string(branch.UID)
-	inst, err := e.object(ctx, InstanceGVK, branch.Namespace, name)
+	inst, err := e.kit().Object(ctx, InstanceGVK, branch.Namespace, name)
 	if err != nil {
 		return engine.Result{}, err
 	}
@@ -80,7 +68,7 @@ func (e *SnapshotEngine) Create(ctx context.Context, target engine.Target, branc
 		return e.waitForInstance(ctx, branch, inst)
 	}
 
-	source, err := e.object(ctx, InstanceGVK, branch.Namespace, target.Instance)
+	source, err := e.kit().Object(ctx, InstanceGVK, branch.Namespace, target.Instance)
 	if err != nil {
 		return engine.Result{}, err
 	}
@@ -88,7 +76,7 @@ func (e *SnapshotEngine) Create(ctx context.Context, target engine.Target, branc
 		return engine.Result{}, engine.Pending(engine.ReasonNotReady, "instance %q not found", target.Instance)
 	}
 	snapName := SnapshotName(branch)
-	snap, err := e.object(ctx, VolumeSnapshotGVK, branch.Namespace, snapName)
+	snap, err := e.kit().Object(ctx, VolumeSnapshotGVK, branch.Namespace, snapName)
 	if err != nil {
 		return engine.Result{}, err
 	}
@@ -189,7 +177,7 @@ func (e *SnapshotEngine) snapshotSource(ctx context.Context, target engine.Targe
 	if source == "" {
 		return engine.Pending(engine.ReasonNotReady, "no healthy instance to snapshot")
 	}
-	class, err := e.snapshotClass(ctx, c.namespace, source)
+	class, err := e.kit().SnapshotClass(ctx, c.namespace, source)
 	if err != nil {
 		return err
 	}
@@ -238,7 +226,7 @@ func (e *SnapshotEngine) snapshotSource(ctx context.Context, target engine.Targe
 	if err := checkpointed.checkpoint(ctx); err != nil {
 		return err
 	}
-	return e.createSnapshot(ctx, c.namespace, plan.name, source, class, plan.labels, plan.annotations)
+	return e.kit().CreateSnapshot(ctx, c.namespace, plan.name, source, class, plan.labels, plan.annotations)
 }
 
 // checkpointer connects to the primary as the branching role, once it can
@@ -270,50 +258,6 @@ func (e *SnapshotEngine) checkpointer(ctx context.Context, c cluster) (session, 
 	return primary, nil
 }
 
-// createSnapshot creates a VolumeSnapshot of a PVC.
-func (e *Engine) createSnapshot(ctx context.Context, namespace, name, pvc, class string, labels, annotations map[string]string) error {
-	snap := &unstructured.Unstructured{Object: map[string]any{
-		"spec": map[string]any{
-			"volumeSnapshotClassName": class,
-			"source":                  map[string]any{"persistentVolumeClaimName": pvc},
-		},
-	}}
-	snap.SetGroupVersionKind(VolumeSnapshotGVK)
-	snap.SetNamespace(namespace)
-	snap.SetName(name)
-	snap.SetLabels(labels)
-	snap.SetAnnotations(annotations)
-	if err := e.writer.Create(ctx, snap); err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("create volume snapshot %q: %w", name, err)
-	}
-	return nil
-}
-
-// snapshotReady returns the snapshot's creation time once it's ready to use,
-// or a pending error.
-func (e *Engine) snapshotReady(ctx context.Context, namespace, name string) (time.Time, error) {
-	snap := &unstructured.Unstructured{}
-	snap.SetGroupVersionKind(VolumeSnapshotGVK)
-	if err := e.reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, snap); err != nil {
-		if apierrors.IsNotFound(err) {
-			return time.Time{}, engine.Failed(engine.ReasonUnsupportedSource, "volume snapshot %q is gone", name)
-		}
-		return time.Time{}, fmt.Errorf("get volume snapshot %q: %w", name, err)
-	}
-	if ready, _, _ := unstructured.NestedBool(snap.Object, "status", "readyToUse"); !ready {
-		if message, _, _ := unstructured.NestedString(snap.Object, "status", "error", "message"); message != "" {
-			return time.Time{}, engine.Pending(engine.ReasonInProgress, "snapshot %s: %s", name, message)
-		}
-		return time.Time{}, engine.Pending(engine.ReasonInProgress, "taking snapshot %s", name)
-	}
-	at, _, _ := unstructured.NestedString(snap.Object, "status", "creationTime")
-	t, err := time.Parse(time.RFC3339, at)
-	if err != nil {
-		t = e.now()
-	}
-	return t, nil
-}
-
 func (e *SnapshotEngine) waitForInstance(ctx context.Context, branch *v1alpha1.Branch, inst *unstructured.Unstructured) (engine.Result, error) {
 	phase, _, _ := unstructured.NestedString(inst.Object, "status", "phase")
 	switch phase {
@@ -333,7 +277,7 @@ func (e *SnapshotEngine) waitForInstance(ctx context.Context, branch *v1alpha1.B
 		SnapshotSource: branch.Status.SnapshotSource,
 		CreatedAt:      e.now(),
 	}
-	snap, err := e.object(ctx, VolumeSnapshotGVK, branch.Namespace, SnapshotName(branch))
+	snap, err := e.kit().Object(ctx, VolumeSnapshotGVK, branch.Namespace, SnapshotName(branch))
 	if err != nil {
 		return engine.Result{}, err
 	}
@@ -352,7 +296,7 @@ func (e *SnapshotEngine) waitForInstance(ctx context.Context, branch *v1alpha1.B
 }
 
 func (e *SnapshotEngine) Observe(ctx context.Context, _ engine.Target, branch *v1alpha1.Branch) error {
-	inst, err := e.object(ctx, InstanceGVK, branch.Namespace, branch.Spec.InstanceName)
+	inst, err := e.kit().Object(ctx, InstanceGVK, branch.Namespace, branch.Spec.InstanceName)
 	if err != nil {
 		return err
 	}
@@ -365,7 +309,7 @@ func (e *SnapshotEngine) Observe(ctx context.Context, _ engine.Target, branch *v
 // Delete deletes the branch Instance, then its snapshots: storage that
 // clones snapshots can't drop a snapshot that a volume was cloned from.
 func (e *SnapshotEngine) Delete(ctx context.Context, _ engine.Target, branch *v1alpha1.Branch) error {
-	inst, err := e.object(ctx, InstanceGVK, branch.Namespace, branch.Spec.InstanceName)
+	inst, err := e.kit().Object(ctx, InstanceGVK, branch.Namespace, branch.Spec.InstanceName)
 	if err != nil {
 		return err
 	}
@@ -377,11 +321,11 @@ func (e *SnapshotEngine) Delete(ctx context.Context, _ engine.Target, branch *v1
 		}
 		return engine.Pending(engine.ReasonInProgress, "deleting the branch instance")
 	}
-	left, err := e.countSnapshots(ctx, branch.Namespace, BranchUIDLabel, string(branch.UID))
+	left, err := e.kit().CountSnapshots(ctx, branch.Namespace, BranchUIDLabel, string(branch.UID))
 	if err != nil || left == 0 {
 		return err
 	}
-	if err := e.deleteSnapshots(ctx, branch.Namespace, BranchUIDLabel, string(branch.UID)); err != nil {
+	if err := e.kit().DeleteSnapshots(ctx, branch.Namespace, BranchUIDLabel, string(branch.UID)); err != nil {
 		return err
 	}
 	return engine.Pending(engine.ReasonInProgress, "deleting the snapshots")
@@ -411,7 +355,7 @@ func (e *SnapshotEngine) availability(ctx context.Context, target engine.Target)
 		info.Reason = "no healthy instance to snapshot"
 		return info
 	}
-	driver, class, err := e.snapshotDriver(ctx, c.namespace, source)
+	driver, class, err := e.kit().SnapshotDriver(ctx, c.namespace, source)
 	if err != nil {
 		info.Reason = err.Error()
 		return info
@@ -425,7 +369,7 @@ func (e *SnapshotEngine) availability(ctx context.Context, target engine.Target)
 		"snapshotSource": source,
 		"standby":        fmt.Sprint(source != c.primary),
 		"driver":         driver,
-		"copyOnWrite":    fmt.Sprint(copyOnWriteDrivers[driver]),
+		"copyOnWrite":    fmt.Sprint(volume.CopyOnWriteDrivers[driver]),
 	}
 	return info
 }
@@ -440,52 +384,6 @@ func pickSnapshotSource(c cluster) string {
 		return c.primary
 	}
 	return ""
-}
-
-// snapshotClass returns the VolumeSnapshotClass for the PVC's storage.
-func (e *SnapshotEngine) snapshotClass(ctx context.Context, namespace, pvc string) (string, error) {
-	driver, class, err := e.snapshotDriver(ctx, namespace, pvc)
-	if err != nil {
-		return "", err
-	}
-	if class == "" {
-		return "", engine.Failed(engine.ReasonUnsupportedSource, "the instance's storage (%s) can't take volume snapshots: it has no VolumeSnapshotClass", driver)
-	}
-	return class, nil
-}
-
-// snapshotDriver returns the CSI driver of the PVC's storage class and the
-// VolumeSnapshotClass of that driver, the default one if several.
-func (e *SnapshotEngine) snapshotDriver(ctx context.Context, namespace, pvcName string) (string, string, error) {
-	var pvc corev1.PersistentVolumeClaim
-	if err := e.reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: pvcName}, &pvc); err != nil {
-		return "", "", fmt.Errorf("get PVC %q: %w", pvcName, err)
-	}
-	if pvc.Spec.StorageClassName == nil || *pvc.Spec.StorageClassName == "" {
-		return "", "", fmt.Errorf("PVC %q has no storage class", pvcName)
-	}
-	var sc storagev1.StorageClass
-	if err := e.reader.Get(ctx, client.ObjectKey{Name: *pvc.Spec.StorageClassName}, &sc); err != nil {
-		return "", "", fmt.Errorf("get storage class %q: %w", *pvc.Spec.StorageClassName, err)
-	}
-	classes := &unstructured.UnstructuredList{}
-	classes.SetGroupVersionKind(VolumeSnapshotClassGVK.GroupVersion().WithKind("VolumeSnapshotClassList"))
-	if err := e.reader.List(ctx, classes); err != nil {
-		if apierrors.IsNotFound(err) || isNoMatch(err) {
-			return sc.Provisioner, "", nil
-		}
-		return "", "", fmt.Errorf("list volume snapshot classes: %w", err)
-	}
-	class := ""
-	for _, item := range classes.Items {
-		if driver, _, _ := unstructured.NestedString(item.Object, "driver"); driver != sc.Provisioner {
-			continue
-		}
-		if class == "" || item.GetAnnotations()[defaultSnapshotClassAnnotation] == "true" {
-			class = item.GetName()
-		}
-	}
-	return sc.Provisioner, class, nil
 }
 
 // dialInstance connects to one instance of the cluster, by its pod's IP.
@@ -507,18 +405,4 @@ func (e *SnapshotEngine) dialInstance(ctx context.Context, c cluster, name strin
 		return nil, engine.Pending(engine.ReasonNotReady, "%v", err)
 	}
 	return s, nil
-}
-
-// object returns the object, or nil if it doesn't exist.
-func (e *SnapshotEngine) object(ctx context.Context, gvk schema.GroupVersionKind, namespace, name string) (*unstructured.Unstructured, error) {
-	obj := &unstructured.Unstructured{}
-	obj.SetGroupVersionKind(gvk)
-	err := e.reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, obj)
-	if apierrors.IsNotFound(err) || isNoMatch(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("get %s %q: %w", gvk.Kind, name, err)
-	}
-	return obj, nil
 }

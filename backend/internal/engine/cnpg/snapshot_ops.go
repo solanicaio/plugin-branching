@@ -2,37 +2,24 @@ package cnpg
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/solanicaio/plugin-branching/backend/api/v1alpha1"
 	"github.com/solanicaio/plugin-branching/backend/internal/engine"
 )
 
 const (
-	// RestorePointUIDLabel marks the snapshots of a restore point.
-	RestorePointUIDLabel = "plugin-branching.plugins.openeverest.io/restore-point-uid"
-	// OperationUIDLabel marks the snapshots an operation takes.
-	OperationUIDLabel = "plugin-branching.plugins.openeverest.io/operation-uid"
-	// ProgressID is the Progress key of the operation's or restore point's
-	// UID, which names what it creates.
-	ProgressID = "id"
+	RestorePointUIDLabel = engine.RestorePointUIDLabel
+	OperationUIDLabel    = engine.OperationUIDLabel
+	ProgressID           = engine.ProgressID
 )
 
 var _ engine.Operations = (*SnapshotEngine)(nil)
 
-func shortHash(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:])[:8]
-}
+func shortHash(s string) string { return engine.ShortHash(s) }
 
 // Reset takes a new snapshot of the source and swaps it in as the branch
 // instance's volume: the branch keeps its Instance, endpoint and credentials
@@ -51,7 +38,7 @@ func (e *SnapshotEngine) Reset(ctx context.Context, target engine.Target, branch
 	snapName := SnapshotName(branch) + "-r" + p.Get("reset")
 
 	if !p.Done("snapshot") {
-		snap, err := e.object(ctx, VolumeSnapshotGVK, branch.Namespace, snapName)
+		snap, err := e.kit().Object(ctx, VolumeSnapshotGVK, branch.Namespace, snapName)
 		if err != nil {
 			return engine.Result{}, err
 		}
@@ -69,7 +56,7 @@ func (e *SnapshotEngine) Reset(ctx context.Context, target engine.Target, branch
 				return engine.Result{}, err
 			}
 		}
-		at, err := e.snapshotReady(ctx, branch.Namespace, snapName)
+		at, err := e.kit().SnapshotReady(ctx, branch.Namespace, snapName)
 		if err != nil {
 			return engine.Result{}, err
 		}
@@ -91,7 +78,7 @@ func (e *SnapshotEngine) Reset(ctx context.Context, target engine.Target, branch
 
 	// The branch's old volume is gone: its snapshot can go too.
 	if old := branch.Status.VolumeSnapshot; old != "" && old != snapName {
-		if err := e.deleteSnapshot(ctx, branch.Namespace, old, BranchUIDLabel, string(branch.UID)); err != nil {
+		if err := e.kit().DeleteSnapshot(ctx, branch.Namespace, old, BranchUIDLabel, string(branch.UID)); err != nil {
 			return engine.Result{}, err
 		}
 	}
@@ -118,7 +105,7 @@ func (e *SnapshotEngine) Promote(ctx context.Context, target engine.Target, bran
 	}
 	snapName := name + "-promote-" + shortHash(p.Get(ProgressID))
 	if !p.Done("snapshot") {
-		snap, err := e.object(ctx, VolumeSnapshotGVK, branch.Namespace, snapName)
+		snap, err := e.kit().Object(ctx, VolumeSnapshotGVK, branch.Namespace, snapName)
 		if err != nil {
 			return err
 		}
@@ -127,16 +114,16 @@ func (e *SnapshotEngine) Promote(ctx context.Context, target engine.Target, bran
 			if err != nil {
 				return err
 			}
-			class, err := e.snapshotClass(ctx, bc.namespace, bc.primary)
+			class, err := e.kit().SnapshotClass(ctx, bc.namespace, bc.primary)
 			if err != nil {
 				return err
 			}
 			labels := map[string]string{ManagedByLabel: managedBy, OperationUIDLabel: p.Get(ProgressID)}
-			if err := e.createSnapshot(ctx, branch.Namespace, snapName, bc.primary, class, labels, nil); err != nil {
+			if err := e.kit().CreateSnapshot(ctx, branch.Namespace, snapName, bc.primary, class, labels, nil); err != nil {
 				return err
 			}
 		}
-		if _, err := e.snapshotReady(ctx, branch.Namespace, snapName); err != nil {
+		if _, err := e.kit().SnapshotReady(ctx, branch.Namespace, snapName); err != nil {
 			return err
 		}
 		if err := p.Finish(ctx, "snapshot"); err != nil {
@@ -188,7 +175,7 @@ func (e *SnapshotEngine) CreateRestorePoint(ctx context.Context, target engine.T
 		}
 		// The primary's snapshot waits for the standbys'.
 		for _, inst := range group {
-			at, err := e.snapshotReady(ctx, rp.Namespace, rpSnapshotName(rp, inst))
+			at, err := e.kit().SnapshotReady(ctx, rp.Namespace, rpSnapshotName(rp, inst))
 			if err != nil {
 				return engine.RestorePointResult{}, err
 			}
@@ -205,7 +192,7 @@ func (e *SnapshotEngine) CreateRestorePoint(ctx context.Context, target engine.T
 
 // checkpointAndSnapshot checkpoints an instance and snapshots its volume.
 func (e *SnapshotEngine) checkpointAndSnapshot(ctx context.Context, target engine.Target, inst, snapName string, labels map[string]string) error {
-	if snap, err := e.object(ctx, VolumeSnapshotGVK, target.Namespace, snapName); err != nil || snap != nil {
+	if snap, err := e.kit().Object(ctx, VolumeSnapshotGVK, target.Namespace, snapName); err != nil || snap != nil {
 		return err
 	}
 	c, err := e.readyCluster(ctx, target)
@@ -215,7 +202,7 @@ func (e *SnapshotEngine) checkpointAndSnapshot(ctx context.Context, target engin
 	if !slices.Contains(c.healthy, inst) {
 		return engine.Pending(engine.ReasonNotReady, "instance %s isn't healthy", inst)
 	}
-	class, err := e.snapshotClass(ctx, c.namespace, inst)
+	class, err := e.kit().SnapshotClass(ctx, c.namespace, inst)
 	if err != nil {
 		return err
 	}
@@ -236,18 +223,18 @@ func (e *SnapshotEngine) checkpointAndSnapshot(ctx context.Context, target engin
 	if err := s.checkpoint(ctx); err != nil {
 		return err
 	}
-	return e.createSnapshot(ctx, c.namespace, snapName, inst, class, labels, nil)
+	return e.kit().CreateSnapshot(ctx, c.namespace, snapName, inst, class, labels, nil)
 }
 
 // DeleteRestorePoint deletes the restore point's snapshots, and lets the
 // storage delete the volumes they kept retained.
 func (e *SnapshotEngine) DeleteRestorePoint(ctx context.Context, _ engine.Target, rp *v1alpha1.RestorePoint) error {
-	if err := e.deleteSnapshots(ctx, rp.Namespace, RestorePointUIDLabel, string(rp.UID)); err != nil {
+	if err := e.kit().DeleteSnapshots(ctx, rp.Namespace, RestorePointUIDLabel, string(rp.UID)); err != nil {
 		return err
 	}
 	// The volumes retained for the snapshots are released once the storage
 	// has deleted them.
-	if n, err := e.countSnapshots(ctx, rp.Namespace, RestorePointUIDLabel, string(rp.UID)); err != nil || n > 0 {
+	if n, err := e.kit().CountSnapshots(ctx, rp.Namespace, RestorePointUIDLabel, string(rp.UID)); err != nil || n > 0 {
 		if err != nil {
 			return err
 		}
@@ -257,34 +244,13 @@ func (e *SnapshotEngine) DeleteRestorePoint(ctx context.Context, _ engine.Target
 	for _, snap := range rp.Status.Snapshots {
 		names[snap.VolumeSnapshot] = true
 	}
-	if n, err := e.countContents(ctx, rp.Namespace, names); err != nil || n > 0 {
+	if n, err := e.kit().CountContents(ctx, rp.Namespace, names); err != nil || n > 0 {
 		if err != nil {
 			return err
 		}
 		return engine.Pending(engine.ReasonInProgress, "deleting %d volume snapshot contents", n)
 	}
 	return e.collectRetainedVolumes(ctx)
-}
-
-// countContents counts the VolumeSnapshotContents of the named snapshots.
-func (e *Engine) countContents(ctx context.Context, namespace string, names map[string]bool) (int, error) {
-	contents := &unstructured.UnstructuredList{}
-	contents.SetGroupVersionKind(VolumeSnapshotContentGVK.GroupVersion().WithKind("VolumeSnapshotContentList"))
-	if err := e.reader.List(ctx, contents); err != nil {
-		if isNoMatch(err) {
-			return 0, nil
-		}
-		return 0, fmt.Errorf("list volume snapshot contents: %w", err)
-	}
-	n := 0
-	for _, c := range contents.Items {
-		ns, _, _ := unstructured.NestedString(c.Object, "spec", "volumeSnapshotRef", "namespace")
-		name, _, _ := unstructured.NestedString(c.Object, "spec", "volumeSnapshotRef", "name")
-		if ns == namespace && names[name] {
-			n++
-		}
-	}
-	return n, nil
 }
 
 // Rollback swaps the restore point's snapshots in as the instance's volumes.
@@ -360,7 +326,7 @@ func primarySwaps(c cluster, snapshot string) []volumeSwap {
 }
 
 func rpSnapshotName(rp *v1alpha1.RestorePoint, inst string) string {
-	return "rp-" + shortHash(string(rp.UID)) + "-" + inst
+	return engine.RestorePointSnapshotName(rp, inst)
 }
 
 func splitList(s string) []string {
@@ -368,55 +334,4 @@ func splitList(s string) []string {
 		return nil
 	}
 	return strings.Split(s, ",")
-}
-
-// deleteSnapshot deletes a VolumeSnapshot the plugin made, as told by label.
-func (e *Engine) deleteSnapshot(ctx context.Context, namespace, name, label, value string) error {
-	snap := &unstructured.Unstructured{}
-	snap.SetGroupVersionKind(VolumeSnapshotGVK)
-	err := e.reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, snap)
-	if err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	if snap.GetLabels()[label] != value || snap.GetDeletionTimestamp() != nil {
-		return nil
-	}
-	if err := e.writer.Delete(ctx, snap); client.IgnoreNotFound(err) != nil {
-		return fmt.Errorf("delete volume snapshot %q: %w", name, err)
-	}
-	return nil
-}
-
-// deleteSnapshots deletes the VolumeSnapshots with the label.
-func (e *Engine) deleteSnapshots(ctx context.Context, namespace, label, value string) error {
-	snaps := &unstructured.UnstructuredList{}
-	snaps.SetGroupVersionKind(VolumeSnapshotGVK.GroupVersion().WithKind("VolumeSnapshotList"))
-	if err := e.reader.List(ctx, snaps, client.InNamespace(namespace), client.MatchingLabels{label: value}); err != nil {
-		if isNoMatch(err) {
-			return nil
-		}
-		return fmt.Errorf("list volume snapshots: %w", err)
-	}
-	for i := range snaps.Items {
-		if snaps.Items[i].GetDeletionTimestamp() != nil {
-			continue
-		}
-		if err := e.writer.Delete(ctx, &snaps.Items[i]); client.IgnoreNotFound(err) != nil {
-			return fmt.Errorf("delete volume snapshot %q: %w", snaps.Items[i].GetName(), err)
-		}
-	}
-	return nil
-}
-
-// countSnapshots counts the VolumeSnapshots with the label.
-func (e *Engine) countSnapshots(ctx context.Context, namespace, label, value string) (int, error) {
-	snaps := &unstructured.UnstructuredList{}
-	snaps.SetGroupVersionKind(VolumeSnapshotGVK.GroupVersion().WithKind("VolumeSnapshotList"))
-	if err := e.reader.List(ctx, snaps, client.InNamespace(namespace), client.MatchingLabels{label: value}); err != nil {
-		if isNoMatch(err) {
-			return 0, nil
-		}
-		return 0, fmt.Errorf("list volume snapshots: %w", err)
-	}
-	return len(snaps.Items), nil
 }

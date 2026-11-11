@@ -27,9 +27,11 @@ rules:
     verbs: ["update"]
   # The branching role's generated password, and the cluster's TLS CA and
   # application owner credentials (to list databases), read one by one.
+  # MariaDB: root's password travels with the data, so the plugin records it
+  # with each snapshot and sets it on the instance a snapshot's volume goes to.
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["get", "create"]
+    verbs: ["get", "create", "update", "patch", "delete"]
   # Snapshot: the PVC to snapshot and its storage class, and the standby's pod
   # IP to wait for it to catch up and checkpoint it. Reset, rollback and
   # promote stop the cluster (hibernation), replace its PVCs with ones made
@@ -39,7 +41,7 @@ rules:
     verbs: ["get", "list"]
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
-    verbs: ["get", "create", "delete"]
+    verbs: ["get", "list", "create", "delete"]
   - apiGroups: [""]
     resources: ["persistentvolumes"]
     verbs: ["get", "list", "patch"]
@@ -69,6 +71,19 @@ rules:
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["databaseroles"]
     verbs: ["get", "create", "patch"]
+  # mariadb-operator has no hibernation yet: the plugin pauses a MariaDB
+  # (spec.suspend) and scales its StatefulSet to 0 to replace its PVCs.
+  - apiGroups: ["k8s.mariadb.com"]
+    resources: ["mariadbs"]
+    verbs: ["get", "patch"]
+  # After a swap, the operator applies the instance's users, grants and
+  # databases again, to the data swapped in.
+  - apiGroups: ["k8s.mariadb.com"]
+    resources: ["users", "grants", "databases"]
+    verbs: ["list", "patch"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

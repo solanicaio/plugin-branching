@@ -120,7 +120,7 @@ describe('CreateBranchDialog with the Snapshot method', () => {
     );
     fireEvent.click(screen.getByLabelText(Messages.methods.Snapshot));
     expect(screen.queryByLabelText(Messages.source)).toBeNull();
-    expect(screen.getByText(/Snapshots the standby orders-2/)).toBeTruthy();
+    expect(screen.getByText(/Snapshots the replica orders-2/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText(Messages.name), { target: { value: 'pr-7' } });
     expect((screen.getByLabelText(Messages.instanceName) as HTMLInputElement).value).toBe('orders-pr-7');
     fireEvent.click(screen.getByRole('button', { name: Messages.create }));

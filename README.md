@@ -26,6 +26,7 @@ measurements and the trade-offs.
 | Provider | Methods |
 |---|---|
 | `provider-cloudnative-pg` | `Clone` (PostgreSQL 18+, CloudNativePG 1.30+); `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`) |
+| `provider-mariadb` (`mariadb`) | `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`); MariaDB has no in-instance database copy, so no `Clone`. See [MariaDB](#mariadb) |
 
 ## Branch
 
@@ -186,6 +187,40 @@ Things to know:
   restore points still need (label
   `plugin-branching.plugins.openeverest.io/retained-from`) and releases them
   once their snapshots are deleted. Delete restore points you don't need.
+
+## MariaDB
+
+The `Snapshot` method, and reset, restore points, rollback and promote,
+work the same for `provider-mariadb` instances (standalone, replication or
+Galera), with these differences:
+
+- A branch is snapshotted from a replica once it has applied the primary's
+  transactions as of the request (`MASTER_GTID_WAIT`), or from a Galera node
+  after a `wsrep_sync_wait` read. The branch is a standalone instance; the
+  plugin clears the replication settings a replica's snapshot carries
+  (`RESET SLAVE ALL`).
+- Root's password is in the data. The plugin records it with every
+  snapshot and gives it to the instance the snapshot's volume goes to;
+  when that's another instance's data (branch, reset, promote),
+  provider-mariadb replaces it once the instance runs (one restart of a
+  standalone node). Branches never share their source's root password; the
+  user password (`everest`) stays the instance's own.
+- mariadb-operator has no hibernation yet
+  (mariadb-operator/mariadb-operator#2028): to replace volumes the plugin
+  pauses the operator (`spec.suspend`) and scales the StatefulSet to 0.
+  Afterwards it has the operator apply the instance's users, grants and
+  databases again.
+- Promote gives every node of the source a clone of the branch: on storage
+  that clones on the snapshot's node, such as ZFS LocalPV, they all run on
+  the branch's node, which needs room for them, until rolled back or
+  rebuilt.
+- Instance deletion must delete its volumes for a deleted branch to free
+  its snapshot (openeverest/provider-mariadb#126); the plugin deletes a
+  branch's leftover PVCs otherwise.
+
+Measured on LKE with ZFS LocalPV (a 2-node replication instance, 4.5 GB):
+branch 67–72 s (including the root password rotation), reset 55–60 s,
+restore point 6 s, rollback 50–80 s, promote about 80 s.
 
 ## Permissions
 

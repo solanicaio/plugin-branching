@@ -3,22 +3,18 @@ package cnpg
 import (
 	"fmt"
 
+	"github.com/solanicaio/plugin-branching/backend/internal/engine"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-var InstanceGVK = schema.GroupVersionKind{Group: "core.openeverest.io", Version: "v1alpha1", Kind: "Instance"}
+var InstanceGVK = engine.InstanceGVK
 
 const (
-	// BranchLabel holds the name of the Branch an object was made for.
-	BranchLabel = "plugin-branching.plugins.openeverest.io/branch"
-	// BranchUIDLabel holds the Branch's UID: the plugin only deletes objects
-	// with it.
-	BranchUIDLabel = "plugin-branching.plugins.openeverest.io/branch-uid"
-	// SourceInstanceAnnotation names the Instance a branch Instance was made from.
-	SourceInstanceAnnotation = "plugin-branching.plugins.openeverest.io/source-instance"
+	BranchLabel              = engine.BranchLabel
+	BranchUIDLabel           = engine.BranchUIDLabel
+	SourceInstanceAnnotation = engine.SourceInstanceAnnotation
 	engineComponent          = "engine"
 )
 
@@ -69,11 +65,7 @@ func BranchInstance(source *unstructured.Unstructured, name, snapshot string) (*
 }
 
 // branchLabels mark an object made for a Branch.
-func branchLabels(name string, uid string) map[string]string {
-	return map[string]string{ManagedByLabel: managedBy, BranchLabel: name, BranchUIDLabel: uid}
-}
+func branchLabels(name string, uid string) map[string]string { return engine.BranchLabels(name, uid) }
 
 // madeFor reports whether obj was made for the Branch with uid.
-func madeFor(obj metav1.Object, uid string) bool {
-	return obj.GetLabels()[BranchUIDLabel] == uid
-}
+func madeFor(obj metav1.Object, uid string) bool { return engine.MadeFor(obj, uid) }
