@@ -1,0 +1,11 @@
+apiVersion: plugin-branching.plugins.openeverest.io/v1alpha1
+kind: Branch
+metadata:
+  name: feature-x
+  namespace: branching-test
+spec:
+  instanceRef:
+    name: pg-branching
+  source:
+    database: app
+  database: app_feature_x

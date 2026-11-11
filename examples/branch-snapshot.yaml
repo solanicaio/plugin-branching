@@ -1,0 +1,12 @@
+# A branch of the whole instance: a new single-node Instance started from a
+# volume snapshot of the source (a standby's when there is one).
+apiVersion: plugin-branching.plugins.openeverest.io/v1alpha1
+kind: Branch
+metadata:
+  name: pr-42
+  namespace: team-a
+spec:
+  instanceRef:
+    name: orders
+  method: Snapshot
+  instanceName: orders-pr-42

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: plugin-branching
+description: OpenEverest plugin for branching databases on the fly
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

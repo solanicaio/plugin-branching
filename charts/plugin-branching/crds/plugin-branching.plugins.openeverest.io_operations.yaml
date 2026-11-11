@@ -1,0 +1,147 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.18.0
+  name: operations.plugin-branching.plugins.openeverest.io
+spec:
+  group: plugin-branching.plugins.openeverest.io
+  names:
+    kind: Operation
+    listKind: OperationList
+    plural: operations
+    shortNames:
+    - brop
+    singular: operation
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.instanceRef.name
+      name: Instance
+      type: string
+    - jsonPath: .spec.type
+      name: Type
+      type: string
+    - jsonPath: .spec.branchRef.name
+      name: Branch
+      type: string
+    - jsonPath: .spec.restorePointRef.name
+      name: Restore Point
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.duration
+      name: Duration
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Operation resets or promotes a branch, or rolls back to a restore point.
+          Operations on an instance run one at a time, in creation order.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: OperationSpec declares a one-off operation on branches and
+              restore points.
+            properties:
+              branchRef:
+                description: BranchRef is the branch to reset or promote.
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              instanceRef:
+                description: |-
+                  InstanceRef is the instance the operation is about: the source of the
+                  branch, or the instance of the restore point.
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              restorePointRef:
+                description: RestorePointRef is the restore point to roll back to.
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              type:
+                enum:
+                - Reset
+                - Rollback
+                - Promote
+                type: string
+            required:
+            - instanceRef
+            - type
+            type: object
+            x-kubernetes-validations:
+            - message: an operation is immutable
+              rule: self == oldSelf
+            - message: Reset and Promote need branchRef, Rollback needs restorePointRef
+              rule: 'self.type == ''Rollback'' ? has(self.restorePointRef) : has(self.branchRef)'
+          status:
+            description: OperationStatus is the observed state of an Operation.
+            properties:
+              completedAt:
+                format: date-time
+                type: string
+              duration:
+                description: Duration from start to completion.
+                type: string
+              message:
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              phase:
+                type: string
+              progress:
+                additionalProperties:
+                  type: string
+                description: Progress of the operation, between reconciles.
+                type: object
+              restorePoint:
+                description: RestorePoint taken before a Promote, to undo it.
+                type: string
+              startedAt:
+                format: date-time
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -1,0 +1,37 @@
+# Operations run one at a time per instance, in creation order, and are
+# immutable: create a new one to run again.
+apiVersion: plugin-branching.plugins.openeverest.io/v1alpha1
+kind: Operation
+metadata:
+  generateName: reset-feature-x-
+  namespace: team-a
+spec:
+  instanceRef:
+    name: orders-db
+  type: Reset              # the branch gets a fresh copy of its source
+  branchRef:
+    name: feature-x
+---
+apiVersion: plugin-branching.plugins.openeverest.io/v1alpha1
+kind: Operation
+metadata:
+  generateName: rollback-before-migration-
+  namespace: team-a
+spec:
+  instanceRef:
+    name: orders-db
+  type: Rollback           # the instance (or database) goes back to the restore point
+  restorePointRef:
+    name: before-migration
+---
+apiVersion: plugin-branching.plugins.openeverest.io/v1alpha1
+kind: Operation
+metadata:
+  generateName: promote-feature-x-
+  namespace: team-a
+spec:
+  instanceRef:
+    name: orders-db
+  type: Promote            # the source gets the branch's data; a restore point is taken first
+  branchRef:
+    name: feature-x

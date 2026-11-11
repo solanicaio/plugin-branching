@@ -1,0 +1,295 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.18.0
+  name: branches.plugin-branching.plugins.openeverest.io
+spec:
+  group: plugin-branching.plugins.openeverest.io
+  names:
+    kind: Branch
+    listKind: BranchList
+    plural: branches
+    shortNames:
+    - br
+    singular: branch
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.instanceRef.name
+      name: Instance
+      type: string
+    - jsonPath: .spec.method
+      name: Method
+      type: string
+    - jsonPath: .spec.source.database
+      name: Source
+      type: string
+    - jsonPath: .spec.database
+      name: Database
+      type: string
+    - jsonPath: .spec.instanceName
+      name: Branch Instance
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.duration
+      name: Duration
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Branch is a writable copy of a database of an OpenEverest instance.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: BranchSpec declares a branch of a database.
+            properties:
+              database:
+                description: |-
+                  Database is the name of the branch database, for the Clone method:
+                  lowercase letters, digits and underscores, starting with a letter or an
+                  underscore.
+                pattern: ^[a-z_][a-z0-9_]{0,62}$
+                type: string
+              deletionPolicy:
+                default: Delete
+                description: |-
+                  DeletionPolicy tells what deleting the Branch does to its database:
+                  Delete drops it, Retain keeps it.
+                enum:
+                - Delete
+                - Retain
+                type: string
+              instanceName:
+                description: |-
+                  InstanceName is the name of the branch Instance, for the Snapshot
+                  method, in the Branch's namespace.
+                pattern: ^[a-z]([a-z0-9-]{0,48}[a-z0-9])?$
+                type: string
+              instanceRef:
+                description: InstanceRef is the Instance whose database is branched.
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              method:
+                default: Clone
+                description: |-
+                  Method of branching. Clone makes a new database in the same instance
+                  with PostgreSQL 18's file_copy_method = clone. Snapshot makes a new
+                  single-node instance from a volume snapshot of the source instance.
+                enum:
+                - Clone
+                - Snapshot
+                type: string
+              source:
+                description: Source is what to branch.
+                properties:
+                  database:
+                    description: |-
+                      Database of the instance to branch, for the Clone method. The Snapshot
+                      method branches the whole instance.
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                type: object
+              sourceConnections:
+                default: Terminate
+                description: |-
+                  SourceConnections tells what to do with sessions connected to the
+                  source, since PostgreSQL copies a database only while nobody else is
+                  connected to it. Terminate disconnects them for the duration of the
+                  copy; Fail waits until the source is idle.
+                enum:
+                - Terminate
+                - Fail
+                type: string
+            required:
+            - instanceRef
+            type: object
+            x-kubernetes-validations:
+            - message: instanceRef is immutable
+              rule: self.instanceRef == oldSelf.instanceRef
+            - message: method is immutable
+              rule: self.method == oldSelf.method
+            - message: source is immutable
+              rule: has(self.source) == has(oldSelf.source) && (!has(self.source)
+                || self.source == oldSelf.source)
+            - message: database is immutable
+              rule: has(self.database) == has(oldSelf.database) && (!has(self.database)
+                || self.database == oldSelf.database)
+            - message: instanceName is immutable
+              rule: has(self.instanceName) == has(oldSelf.instanceName) && (!has(self.instanceName)
+                || self.instanceName == oldSelf.instanceName)
+            - message: the Clone method needs source.database and database
+              rule: self.method != 'Clone' || (has(self.source) && has(self.source.database)
+                && has(self.database))
+            - message: the Snapshot method needs instanceName
+              rule: self.method != 'Snapshot' || has(self.instanceName)
+          status:
+            description: BranchStatus is the observed state of a Branch.
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              copyMethod:
+                description: CopyMethod is the file_copy_method the primary copied
+                  the source with.
+                type: string
+              createStartedAt:
+                description: |-
+                  CreateStartedAt is set right before the plugin first runs CREATE
+                  DATABASE, and kept: a database with the branch's name found afterwards
+                  may be the one an interrupted create made.
+                format: date-time
+                type: string
+              createdAt:
+                description: 'CreatedAt is the branch point: the branch has the source''s
+                  data as of then.'
+                format: date-time
+                type: string
+              database:
+                description: Database is the branch database, once created.
+                type: string
+              databaseOID:
+                description: |-
+                  DatabaseOID identifies the branch database: the plugin only drops the
+                  database with this OID.
+                format: int64
+                type: integer
+              duration:
+                description: Duration of the copy.
+                type: string
+              instance:
+                description: Instance is the branch Instance, for the Snapshot method.
+                type: string
+              message:
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              owner:
+                description: Owner of the branch database, the source's owner.
+                type: string
+              phase:
+                type: string
+              promotedAt:
+                description: |-
+                  PromotedAt is when the branch's data became its source's. A promoted
+                  branch no longer owns that data: deleting it leaves it in place.
+                format: date-time
+                type: string
+              resets:
+                description: Resets is how many times the branch was reset to its
+                  source.
+                format: int32
+                type: integer
+              snapshotSource:
+                description: |-
+                  SnapshotSource is the source instance's PVC that was snapshotted: a
+                  standby's when there is one.
+                type: string
+              targetLSN:
+                description: |-
+                  TargetLSN is the source primary's WAL position when the branch was
+                  requested: the snapshotted standby replays up to it first, so the
+                  branch has everything committed before.
+                type: string
+              terminatedConnections:
+                description: TerminatedConnections is how many sessions of the source
+                  were terminated.
+                format: int32
+                type: integer
+              volumeSnapshot:
+                description: VolumeSnapshot is the snapshot the branch Instance started
+                  from.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -1,0 +1,133 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "plugin-branching.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "plugin-branching.labels" . | nindent 4 }}
+---
+# Cluster-wide because database namespaces are created dynamically.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "plugin-branching.fullname" . }}
+  labels:
+    {{- include "plugin-branching.labels" . | nindent 4 }}
+rules:
+  # The plugin's own API: branches, restore points and operations,
+  # reconciled by the backend.
+  - apiGroups: ["plugin-branching.plugins.openeverest.io"]
+    resources: ["branches", "restorepoints", "operations"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["plugin-branching.plugins.openeverest.io"]
+    resources: ["branches/status", "restorepoints/status", "operations/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["plugin-branching.plugins.openeverest.io"]
+    resources: ["branches/finalizers", "restorepoints/finalizers", "operations/finalizers"]
+    verbs: ["update"]
+  # The branching role's generated password, and the cluster's TLS CA and
+  # application owner credentials (to list databases), read one by one.
+  # MariaDB: root's password travels with the data, so the plugin records it
+  # with each snapshot and sets it on the instance a snapshot's volume goes to.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "update", "patch", "delete"]
+  # Snapshot: the PVC to snapshot and its storage class, and the standby's pod
+  # IP to wait for it to catch up and checkpoint it. Reset, rollback and
+  # promote stop the cluster (hibernation), replace its PVCs with ones made
+  # from snapshots, and retain the old volumes snapshots were taken of.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list", "patch"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get"]
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshotclasses"]
+    verbs: ["list"]
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshots"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshotcontents"]
+    verbs: ["list"]
+  # The Instance a branch belongs to: its provider and UID for owner
+  # references. Snapshot branches are Instances the plugin creates and
+  # deletes; the API first checks the caller may create them.
+  - apiGroups: ["core.openeverest.io"]
+    resources: ["instances"]
+    verbs: ["get", "create", "delete"]
+  # CloudNativePG: the Cluster gives the endpoint, CA and replicas, and owns
+  # the branching role, a DatabaseRole the plugin declares per cluster.
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    verbs: ["get", "patch"]
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["databaseroles"]
+    verbs: ["get", "create", "patch"]
+  # mariadb-operator has no hibernation yet: the plugin pauses a MariaDB
+  # (spec.suspend) and scales its StatefulSet to 0 to replace its PVCs.
+  - apiGroups: ["k8s.mariadb.com"]
+    resources: ["mariadbs"]
+    verbs: ["get", "patch"]
+  # After a swap, the operator applies the instance's users, grants and
+  # databases again, to the data swapped in.
+  - apiGroups: ["k8s.mariadb.com"]
+    resources: ["users", "grants", "databases"]
+    verbs: ["list", "patch"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "plugin-branching.fullname" . }}
+  labels:
+    {{- include "plugin-branching.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "plugin-branching.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "plugin-branching.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# Leader election, so only one replica reconciles.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "plugin-branching.fullname" . }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "plugin-branching.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "plugin-branching.fullname" . }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "plugin-branching.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "plugin-branching.fullname" . }}-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "plugin-branching.fullname" . }}
+    namespace: {{ .Release.Namespace }}

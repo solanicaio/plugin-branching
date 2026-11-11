@@ -1,0 +1,45 @@
+# What the Snapshot method will create, by hand: a checkpoint on the source
+# instance to snapshot (src-2 is the standby), a snapshot of its volume, and a
+# single-node cluster started from it.
+#
+#   kubectl -n branch-lab exec src-2 -c postgres -- psql -c checkpoint
+#   kubectl apply -f dev/zfs/branch-cluster.yaml
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshot
+metadata:
+  name: src-branch-1
+  namespace: branch-lab
+spec:
+  volumeSnapshotClassName: openebs-zfspv
+  source:
+    persistentVolumeClaimName: src-2
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: branch-1
+  namespace: branch-lab
+spec:
+  # Clones live on the snapshot's node: a second instance would be a full copy.
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.6-standard-trixie
+  postgresql:
+    parameters:
+      shared_buffers: 256MB
+      file_copy_method: clone
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {memory: 1536Mi}
+  # The source's storage class and size: ZFS LocalPV can't resize clones.
+  storage:
+    storageClass: openebs-zfspv
+    size: 30Gi
+  bootstrap:
+    recovery:
+      # No source: PostgreSQL recovers the crash-consistent snapshot from its
+      # own pg_wal, without a WAL archive.
+      volumeSnapshots:
+        storage:
+          name: src-branch-1
+          kind: VolumeSnapshot
+          apiGroup: snapshot.storage.k8s.io
