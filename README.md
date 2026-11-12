@@ -100,6 +100,15 @@ See [examples/branch.yaml](examples/branch.yaml) and
   Most CSI drivers format volumes as ext4 unless the StorageClass sets
   `csi.storage.k8s.io/fstype: xfs`; on ext4 a branch is a full copy, made by
   the kernel.
+- On ZFS, a `Clone` branch takes no space in the pool, but it counts in full
+  against the instance's volume size, the ZFS quota: a 1.5 GB database
+  (277 MB with lz4) adds 277 MB to the volume's usage per branch, on the
+  primary and on each standby. When the volume is full PostgreSQL stops on
+  all of them, though the pool has room, and branches can't be deleted until
+  it runs again. ZFS volumes are thin-provisioned, so size them for the
+  databases and all their branches: a larger size costs no disk. The create
+  dialog warns about it. To recover, raise the instance's storage size; the
+  pods start again within a minute. XFS and Btrfs count shared blocks once.
 - Standbys replay a branch with their own `file_copy_method`. Set it in the
   instance's PostgreSQL parameters so they clone too, otherwise they copy
   every branch in full; the tab and the `ReplicasCopyOnWrite` condition

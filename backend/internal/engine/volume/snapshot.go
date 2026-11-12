@@ -30,6 +30,11 @@ const defaultSnapshotClassAnnotation = "snapshot.storage.kubernetes.io/is-defaul
 // CopyOnWriteDrivers clone a snapshot into a volume without copying it.
 var CopyOnWriteDrivers = map[string]bool{"zfs.csi.openebs.io": true}
 
+// QuotaCountsClonesDrivers charge a file's cloned blocks against the volume's
+// size in full, although the pool stores them once: on ZFS, a database
+// branch takes no pool space but fills the volume as a copy would.
+var QuotaCountsClonesDrivers = map[string]bool{"zfs.csi.openebs.io": true}
+
 // Kit reads and changes snapshots and volumes.
 type Kit struct {
 	Reader client.Reader

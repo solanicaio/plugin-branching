@@ -273,6 +273,26 @@ Most CSI drivers format volumes as ext4 unless the StorageClass asks for
 another file system (`csi.storage.k8s.io/fstype: xfs`). For instant
 branches, give PostgreSQL instances an XFS StorageClass.
 
+On **ZFS**, block cloning shares the blocks in the pool, but the volume's
+dataset is charged for every clone as for a copy, and ZFS LocalPV sets the
+volume's size as the dataset's `quota`. Measured on LKE (OpenEBS ZFS
+LocalPV, lz4, 10 GiB volume, a 1.5 GB pgbench database that is 277 MB on
+disk): each database branch added 277 MB to the volume's `used` and to
+`df` inside the pod, while the pool's free space changed by 2.5 MB per
+branch. Standbys replay the branches with clones too, so their volumes
+fill at the same rate. Filling the 10 GiB volume with 39 branches put both
+the primary and the standby in CrashLoopBackOff ("disk quota exceeded"); with
+PostgreSQL down, the plugin can't drop branches either. Raising the
+Instance's storage size to 20Gi (ZFS LocalPV expands online) brought both
+back in 53 s, with all branches Ready and the data intact.
+
+The plugin doesn't watch disk space; it reports `quotaCountsClones` and
+`volumeSize` in the Clone method's details for such storage, and the create
+dialog warns. ZFS volumes are thin-provisioned (`thinprovision: "yes"`), so
+the remedy is a storage size that covers the databases and all their
+branches; it costs no disk. On XFS, 180 branches of a 1.5 GB database took
+14 MB, and `df` counts them once.
+
 ### Replicas
 
 `STRATEGY FILE_COPY` writes one WAL record per tablespace, and standbys

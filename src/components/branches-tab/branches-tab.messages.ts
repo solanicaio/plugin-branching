@@ -32,6 +32,8 @@ export const Messages = {
         ? 'The storage clones it without copying: ready in seconds, sharing the data until it diverges.'
         : `The storage (${details.driver}) may copy the data: the branch takes as long as a copy.`,
     ].join(' '),
+  quotaCountsClones: (volumeSize?: string) =>
+    `ZFS stores the branch's data once, but counts it against this instance's volume${volumeSize ? ` (${volumeSize})` : ''} as if it were copied, on the primary and its standbys. When the volume is full, PostgreSQL stops on all of them. ZFS volumes are thin, so a larger storage size costs no disk: size it for the databases and all their branches.`,
   instanceName: 'Branch instance name',
   instanceNameHelp: 'Lowercase letters, digits and hyphens.',
   instanceNameInvalid: 'Use up to 50 lowercase letters, digits and hyphens, starting with a letter.',

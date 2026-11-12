@@ -86,6 +86,17 @@ describe('CreateBranchDialog', () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  it('warns that ZFS counts database branches against the volume', () => {
+    const zfs: MethodInfo[] = [
+      { method: 'Clone', supported: true, details: { driver: 'zfs.csi.openebs.io', quotaCountsClones: 'true', volumeSize: '10Gi' } },
+    ];
+    render(<CreateBranchDialog instanceName="orders" databases={databases} methods={zfs} isSubmitting={false} onSubmit={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByText(Messages.quotaCountsClones('10Gi'))).toBeTruthy();
+    cleanup();
+    render(<CreateBranchDialog instanceName="orders" databases={databases} methods={cloneOnly} isSubmitting={false} onSubmit={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.queryByText(/counts it against this instance's volume/)).toBeNull();
+  });
+
   it('lists sources that cannot be branched as disabled', () => {
     render(
       <CreateBranchDialog

@@ -67,6 +67,7 @@ export const CreateBranchDialog = ({
   const instanceError = !isClone && !!effectiveInstance && !INSTANCE_NAME_PATTERN.test(effectiveInstance);
   const owner = sources.find((d) => d.name === source)?.owner;
   const snapshot = methods.find((m) => m.method === 'Snapshot');
+  const clone = methods.find((m) => m.method === 'Clone');
 
   const submit = () => {
     setSubmitted(true);
@@ -160,6 +161,9 @@ export const CreateBranchDialog = ({
                 />
                 <FormHelperText>{Messages.terminateHelp}</FormHelperText>
               </div>
+              {clone?.details?.quotaCountsClones === 'true' && (
+                <Alert severity="warning">{Messages.quotaCountsClones(clone.details.volumeSize)}</Alert>
+              )}
             </>
           ) : (
             <>

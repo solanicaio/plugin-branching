@@ -4,18 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/solanicaio/plugin-branching/backend/api/v1alpha1"
@@ -669,5 +673,39 @@ func TestInfo(t *testing.T) {
 	}
 	if byName["postgres"].Branchable || !byName["app"].Branchable || !byName["app_feature_x"].Branch {
 		t.Errorf("databases %+v", info.Databases)
+	}
+}
+
+func TestInfoWarnsThatZFSCountsBranchesAgainstTheVolume(t *testing.T) {
+	app := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: instance + "-app"},
+		Data:       map[string][]byte{"username": []byte("app"), "password": []byte("pw")},
+	}
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: instance + "-1"},
+		Spec:       corev1.PersistentVolumeClaimSpec{StorageClassName: ptr.To(zfsClass)},
+		Status:     corev1.PersistentVolumeClaimStatus{Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")}},
+	}
+	sc := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: zfsClass}, Provisioner: zfsDriver}
+	h := newHarness(t, snapshotCluster(false), app, pvc, sc)
+	info, err := h.engine.Info(context.Background(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"driver": zfsDriver, "quotaCountsClones": "true", "volumeSize": "10Gi"}
+	if got := info.Methods[0].Details; !maps.Equal(got, want) {
+		t.Errorf("details %v, want %v", got, want)
+	}
+
+	sc.Provisioner = "linodebs.csi.linode.com"
+	if err := h.client.Update(context.Background(), sc); err != nil {
+		t.Fatal(err)
+	}
+	info, err = h.engine.Info(context.Background(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Methods[0].Details["quotaCountsClones"] != "" {
+		t.Errorf("warns for %s: %v", sc.Provisioner, info.Methods[0].Details)
 	}
 }

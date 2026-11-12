@@ -10,10 +10,13 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/solanicaio/plugin-branching/backend/api/v1alpha1"
 	"github.com/solanicaio/plugin-branching/backend/internal/engine"
+	"github.com/solanicaio/plugin-branching/backend/internal/engine/volume"
 )
 
 // ProviderName is the Instance providerRef name the engine serves.
@@ -313,6 +316,28 @@ func (e *Engine) Delete(ctx context.Context, target engine.Target, branch *v1alp
 	return s.dropDatabase(ctx, name)
 }
 
+// volumeDetails describes the primary's volume, for the UI's warnings. It is
+// empty when the volume can't be read.
+func (e *Engine) volumeDetails(ctx context.Context, c cluster) map[string]string {
+	var pvc corev1.PersistentVolumeClaim
+	if c.primary == "" || e.reader.Get(ctx, client.ObjectKey{Namespace: c.namespace, Name: c.primary}, &pvc) != nil ||
+		pvc.Spec.StorageClassName == nil {
+		return nil
+	}
+	var sc storagev1.StorageClass
+	if e.reader.Get(ctx, client.ObjectKey{Name: *pvc.Spec.StorageClassName}, &sc) != nil {
+		return nil
+	}
+	details := map[string]string{"driver": sc.Provisioner}
+	if volume.QuotaCountsClonesDrivers[sc.Provisioner] {
+		details["quotaCountsClones"] = "true"
+	}
+	if size, ok := pvc.Status.Capacity[corev1.ResourceStorage]; ok {
+		details["volumeSize"] = size.String()
+	}
+	return details
+}
+
 func (e *Engine) Info(ctx context.Context, target engine.Target) (engine.InstanceInfo, error) {
 	c, err := e.cluster(ctx, target)
 	if err != nil {
@@ -348,7 +373,7 @@ func (e *Engine) Info(ctx context.Context, target engine.Target) (engine.Instanc
 	if !info.Supported {
 		info.UnsupportedReason = fmt.Sprintf("branching by cloning requires PostgreSQL 18 or later; the instance runs %s", server.version)
 	}
-	info.Methods = []engine.MethodInfo{{Method: v1alpha1.MethodClone, Supported: info.Supported, Reason: info.UnsupportedReason}}
+	info.Methods = []engine.MethodInfo{{Method: v1alpha1.MethodClone, Supported: info.Supported, Reason: info.UnsupportedReason, Details: e.volumeDetails(ctx, c)}}
 	for _, d := range dbs {
 		if d.name == "template0" || d.name == "template1" {
 			continue
