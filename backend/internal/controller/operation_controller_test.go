@@ -20,6 +20,9 @@ type fakeOps struct {
 	fakeEngine
 	resets, promotes, rollbacks int
 	promoteErr                  error
+	// rollbackOIDs, when set, are the replaced and restored databases' OIDs
+	// a Clone rollback records.
+	rollbackOIDs []string
 }
 
 func (f *fakeOps) Reset(context.Context, engine.Target, *v1alpha1.Branch, *engine.Progress) (engine.Result, error) {
@@ -40,8 +43,11 @@ func (f *fakeOps) DeleteRestorePoint(context.Context, engine.Target, *v1alpha1.R
 	return nil
 }
 
-func (f *fakeOps) Rollback(context.Context, engine.Target, *v1alpha1.RestorePoint, *engine.Progress) error {
+func (f *fakeOps) Rollback(ctx context.Context, _ engine.Target, _ *v1alpha1.RestorePoint, p *engine.Progress) error {
 	f.rollbacks++
+	if len(f.rollbackOIDs) == 2 {
+		return p.Set(ctx, engine.ProgressReplacedOID, f.rollbackOIDs[0], engine.ProgressRestoredOID, f.rollbackOIDs[1])
+	}
 	return nil
 }
 
@@ -57,6 +63,9 @@ func newOpHarness(t *testing.T, objs ...client.Object) *opHarness {
 		WithStatusSubresource(&v1alpha1.Branch{}, &v1alpha1.Operation{}, &v1alpha1.RestorePoint{}).
 		WithIndex(&v1alpha1.Operation{}, OperationInstanceIndex, func(o client.Object) []string {
 			return []string{o.(*v1alpha1.Operation).Spec.InstanceRef.Name}
+		}).
+		WithIndex(&v1alpha1.Branch{}, InstanceIndex, func(o client.Object) []string {
+			return []string{o.(*v1alpha1.Branch).Spec.InstanceRef.Name}
 		}).Build()
 	ops := &fakeOps{fakeEngine: fakeEngine{client: c}}
 	return &opHarness{
@@ -258,5 +267,64 @@ func TestDeletingWhatAnOperationUses(t *testing.T) {
 	h.reconcile(t, "later")
 	if op := h.op(t, "later"); op.Status.Phase != v1alpha1.OperationFailed || h.ops.rollbacks != 1 {
 		t.Errorf("later: %s %q", op.Status.Phase, op.Status.Message)
+	}
+}
+
+// Rolling back a branch's database moves the branch to the restored one;
+// other branches, and a promoted one, keep theirs.
+func TestRollbackMovesTheBranch(t *testing.T) {
+	rp := &v1alpha1.RestorePoint{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "rp1"},
+		Spec:       v1alpha1.RestorePointSpec{InstanceRef: v1alpha1.InstanceReference{Name: "orders"}, Method: v1alpha1.MethodClone, Database: "app_feature_x"},
+		Status:     v1alpha1.RestorePointStatus{Phase: v1alpha1.PhaseReady},
+	}
+	other := readyBranch()
+	other.Name, other.Status.Database, other.Status.DatabaseOID = "other", "app_other", 43
+	promoted := readyBranch()
+	promoted.Name, promoted.Status.PromotedAt = "promoted", &metav1.Time{Time: time.Now()}
+	h := newOpHarness(t, instanceObj(provider), rp, readyBranch(), other, promoted, operation("rollback", v1alpha1.OperationRollback, time.Now()))
+	h.ops.rollbackOIDs = []string{"42", "77"}
+
+	h.reconcile(t, "rollback")
+	if op := h.op(t, "rollback"); op.Status.Phase != v1alpha1.OperationSucceeded {
+		t.Fatalf("rollback: %s %q", op.Status.Phase, op.Status.Message)
+	}
+	for name, want := range map[string]int64{"feature-x": 77, "other": 43, "promoted": 42} {
+		var b v1alpha1.Branch
+		if err := h.client.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: name}, &b); err != nil {
+			t.Fatal(err)
+		}
+		if b.Status.DatabaseOID != want {
+			t.Errorf("%s: OID %d, want %d", name, b.Status.DatabaseOID, want)
+		}
+	}
+}
+
+// A Clone branch's database is deleted only once no rollback may still be
+// moving it to a restored database.
+func TestBlocksDeleting(t *testing.T) {
+	clone := readyBranch()
+	snapshot := readyBranch()
+	snapshot.Spec.Method = v1alpha1.MethodSnapshot
+	rollback := operation("rollback", v1alpha1.OperationRollback, time.Now())
+	resetOther := operation("reset", v1alpha1.OperationReset, time.Now())
+	resetOther.Spec.BranchRef.Name = "other"
+	resetThis := operation("reset", v1alpha1.OperationReset, time.Now())
+
+	for _, tc := range []struct {
+		name   string
+		branch *v1alpha1.Branch
+		op     *v1alpha1.Operation
+		want   bool
+	}{
+		{"clone, rollback", clone, rollback, true},
+		{"clone, its own reset", clone, resetThis, true},
+		{"clone, another branch's reset", clone, resetOther, false},
+		{"snapshot, rollback", snapshot, rollback, false},
+		{"snapshot, its own reset", snapshot, resetThis, true},
+	} {
+		if got := blocksDeleting(tc.branch)(tc.op); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

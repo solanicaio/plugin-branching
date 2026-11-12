@@ -49,6 +49,14 @@ func (p *Progress) Finish(ctx context.Context, step string) error {
 	return p.Set(ctx, step, "done")
 }
 
+// Progress keys a Clone rollback records: the OID of the database it
+// replaced and of the one it restored. A branch whose database was rolled
+// back is moved to the restored one, or it would no longer recognize it.
+const (
+	ProgressReplacedOID = "replaced.oid"
+	ProgressRestoredOID = "restored.oid"
+)
+
 // RestorePointResult describes a restore point that was taken.
 type RestorePointResult struct {
 	CreatedAt   time.Time

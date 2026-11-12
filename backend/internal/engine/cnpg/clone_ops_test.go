@@ -3,6 +3,7 @@ package cnpg
 import (
 	"context"
 	"slices"
+	"strconv"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -138,5 +139,114 @@ func TestCloneRollbackNeedsTheRestorePoint(t *testing.T) {
 	wantFailed(t, h.engine.Rollback(context.Background(), target, rp, progress("op")), engine.ReasonDatabaseMissing)
 	if len(h.session.renames) != 0 {
 		t.Error("set the database aside")
+	}
+}
+
+func TestClonePromoteChecksTheBranchFirst(t *testing.T) {
+	h := readyHarness(t, 1)
+	b := clonedBranch(t, h)
+	// A rollback replaced the branch database with one it doesn't know.
+	b.Status.DatabaseOID = 1
+	wantFailed(t, h.engine.Promote(context.Background(), target, b, progress("op")), engine.ReasonDatabaseExists)
+	if len(h.session.renames) != 0 || len(h.session.dropped) != 0 || h.session.oidOf("app") != 16384 {
+		t.Errorf("changed something: renames %v, dropped %v, app %d", h.session.renames, h.session.dropped, h.session.oidOf("app"))
+	}
+}
+
+func TestClonePromoteWithoutTheBranchDatabase(t *testing.T) {
+	h := readyHarness(t, 1)
+	b := clonedBranch(t, h)
+	if err := h.session.dropDatabase(context.Background(), "app_feature_x"); err != nil {
+		t.Fatal(err)
+	}
+	h.session.dropped = nil
+	wantFailed(t, h.engine.Promote(context.Background(), target, b, progress("op")), engine.ReasonDatabaseMissing)
+	if len(h.session.renames) != 0 || len(h.session.dropped) != 0 || h.session.oidOf("app") != 16384 {
+		t.Errorf("changed something: renames %v, dropped %v, app %d", h.session.renames, h.session.dropped, h.session.oidOf("app"))
+	}
+}
+
+// The branch database changes after the source was set aside: the source
+// goes back under its name, and nothing is dropped.
+func TestClonePromotePutsTheSourceBack(t *testing.T) {
+	h := readyHarness(t, 1)
+	b := clonedBranch(t, h)
+	aside := asideName("app", "pre", "op")
+	p := progress("op")
+	p.Values["source.oid"] = "16384"
+	p.Values["source-aside"] = "done"
+	if err := h.session.renameDatabase(context.Background(), "app", aside); err != nil {
+		t.Fatal(err)
+	}
+	b.Status.DatabaseOID = 1
+
+	wantFailed(t, h.engine.Promote(context.Background(), target, b, p), engine.ReasonDatabaseMissing)
+	if h.session.oidOf("app") != 16384 || h.session.oidOf(aside) != 0 || len(h.session.dropped) != 0 {
+		t.Errorf("app %d, aside %d, dropped %v", h.session.oidOf("app"), h.session.oidOf(aside), h.session.dropped)
+	}
+}
+
+// Interrupted after renaming the branch database: the promotion finishes.
+func TestClonePromoteResumes(t *testing.T) {
+	h := readyHarness(t, 1)
+	b := clonedBranch(t, h)
+	aside := asideName("app", "pre", "op")
+	p := progress("op")
+	p.Values["source.oid"] = "16384"
+	p.Values["source-aside"] = "done"
+	ctx := context.Background()
+	if err := h.session.renameDatabase(ctx, "app", aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.session.renameDatabase(ctx, "app_feature_x", "app"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.engine.Promote(ctx, target, b, p); err != nil {
+		t.Fatal(err)
+	}
+	if h.session.oidOf("app") != b.Status.DatabaseOID || !slices.Equal(h.session.dropped, []string{aside}) {
+		t.Errorf("app %d, dropped %v", h.session.oidOf("app"), h.session.dropped)
+	}
+}
+
+// Rolling back a branch's own database keeps it the branch's: it stays
+// marked, and the OIDs are recorded for the branch to follow.
+func TestCloneRollbackOfABranchDatabase(t *testing.T) {
+	h := readyHarness(t, 1)
+	b := clonedBranch(t, h)
+	ctx := context.Background()
+	rp := &v1alpha1.RestorePoint{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "rp1", UID: "rp-uid"},
+		Spec:       v1alpha1.RestorePointSpec{InstanceRef: v1alpha1.InstanceReference{Name: instance}, Method: v1alpha1.MethodClone, Database: "app_feature_x"},
+	}
+	res, err := h.engine.CreateRestorePoint(ctx, target, rp, progress("rp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rp.Status.Database, rp.Status.DatabaseOID = res.Database, res.DatabaseOID
+
+	p := progress("op")
+	if err := h.engine.Rollback(ctx, target, rp, p); err != nil {
+		t.Fatal(err)
+	}
+	restored := h.session.oidOf("app_feature_x")
+	if restored == 0 || restored == b.Status.DatabaseOID {
+		t.Fatalf("not restored: %d", restored)
+	}
+	if h.session.comments["app_feature_x"] != marker(b) {
+		t.Errorf("comment %q, want the branch's", h.session.comments["app_feature_x"])
+	}
+	if p.Get(engine.ProgressReplacedOID) != strconv.FormatInt(b.Status.DatabaseOID, 10) || p.Get(engine.ProgressRestoredOID) != strconv.FormatInt(restored, 10) {
+		t.Errorf("progress %v", p.Values)
+	}
+
+	// Once the branch follows, it resets, promotes and drops it again.
+	b.Status.DatabaseOID = restored
+	if err := h.engine.Promote(ctx, target, b, progress("op2")); err != nil {
+		t.Fatal(err)
+	}
+	if h.session.oidOf("app") != restored {
+		t.Errorf("app %d, want %d", h.session.oidOf("app"), restored)
 	}
 }
