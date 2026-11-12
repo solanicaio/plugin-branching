@@ -1,8 +1,10 @@
 export const Messages = {
   tabLabel: 'Branches',
   title: 'Branches',
-  subtitle:
-    'Writable copies made in seconds: a new database in this instance, or a new instance of its own.',
+  subtitle: (databaseBranches: boolean) =>
+    databaseBranches
+      ? 'Writable copies made in seconds: a new database in this instance, or a new instance of its own.'
+      : 'Writable copies of this instance, each a new instance of its own.',
   createBranch: 'Create branch',
   readOnly: 'Creating and deleting branches requires the permission to read the instance’s connection details.',
   loadFailed: (message: string) => `Couldn't load branches: ${message}`,
@@ -23,7 +25,9 @@ export const Messages = {
     [
       details.standby === 'true'
         ? `Snapshots the replica ${details.snapshotSource}, after it has caught up, so the primary isn't touched.`
-        : `Snapshots the primary ${details.snapshotSource} after a checkpoint.`,
+        : details.galera === 'true'
+          ? `Snapshots the node ${details.snapshotSource}, after it has applied the cluster's writes.`
+          : `Snapshots the primary ${details.snapshotSource}${details.checkpoint === 'true' ? ' after a checkpoint' : ''}.`,
       details.copyOnWrite === 'true'
         ? 'The storage clones it without copying: ready in seconds, sharing the data until it diverges.'
         : `The storage (${details.driver}) may copy the data: the branch takes as long as a copy.`,
@@ -60,21 +64,21 @@ export const Messages = {
   reset: {
     title: (name: string) => `Reset branch ${name}?`,
     Snapshot: (instance: string, source: string) =>
-      `Instance ${instance} gets a fresh copy of ${source} as of now; everything written to it is lost. It restarts (about 20–30 seconds) and keeps its endpoint and credentials.`,
+      `Instance ${instance} gets a fresh copy of ${source} as of now; everything written to it is lost. It restarts (usually within a minute or two) and keeps its endpoint and credentials.`,
     Clone: (database: string, source: string) =>
       `Database ${database} is copied again from ${source} as of now; everything written to it is lost. Its sessions are disconnected.`,
   },
   promote: {
     title: (name: string, instance: string) => `Promote branch ${name} into ${instance}?`,
     Snapshot: (instance: string, branchInstance: string) =>
-      `The data of instance ${instance} is replaced with that of ${branchInstance}. A restore point of ${instance} is taken first, to undo it. ${instance} restarts (about 30–45 seconds) and keeps its endpoint and user credentials; its replicas get the new data too.`,
+      `The data of instance ${instance} is replaced with that of ${branchInstance}. A restore point of ${instance} is taken first, to undo it. ${instance} restarts (usually within a minute or two) and keeps its endpoint and user credentials; its replicas get the new data too.`,
     Clone: (database: string, branchDatabase: string) =>
       `Database ${database} is replaced with ${branchDatabase}. A restore point of ${database} is taken first, to undo it. Its sessions are disconnected.`,
   },
   rollback: {
     title: (name: string) => `Roll back to ${name}?`,
     Snapshot: (instance: string, at: string) =>
-      `${instance} goes back to ${at}; everything written since is lost. It restarts (about 20–40 seconds) and keeps its endpoint and credentials.`,
+      `${instance} goes back to ${at}; everything written since is lost. It restarts (usually within a minute or two) and keeps its endpoint and credentials.`,
     Clone: (database: string, at: string) =>
       `Database ${database} goes back to ${at}; everything written to it since is lost. Its sessions are disconnected. The restore point stays, for another rollback.`,
   },

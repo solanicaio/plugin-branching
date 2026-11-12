@@ -47,7 +47,7 @@ func (e *Engine) swapVolumes(ctx context.Context, c cluster, swaps []volumeSwap,
 }
 
 func (e *Engine) collectRetainedVolumes(ctx context.Context) error {
-	return e.kit().CollectRetainedVolumes(ctx)
+	return e.kit().CollectLeftovers(ctx)
 }
 
 // hibernated stops a cluster with CloudNativePG's declarative hibernation,

@@ -507,13 +507,16 @@ func (e *Engine) Delete(ctx context.Context, _ engine.Target, branch *v1alpha1.B
 		}
 	}
 	left, err := k.CountSnapshots(ctx, branch.Namespace, engine.BranchUIDLabel, string(branch.UID))
-	if err != nil || left == 0 {
+	if err != nil {
 		return err
 	}
-	if err := k.DeleteSnapshots(ctx, branch.Namespace, engine.BranchUIDLabel, string(branch.UID)); err != nil {
-		return err
+	if left > 0 {
+		if err := k.DeleteSnapshots(ctx, branch.Namespace, engine.BranchUIDLabel, string(branch.UID)); err != nil {
+			return err
+		}
+		return engine.Pending(engine.ReasonInProgress, "deleting the snapshots")
 	}
-	return engine.Pending(engine.ReasonInProgress, "deleting the snapshots")
+	return k.CollectAfterDeleting(ctx, branch.Namespace, branch.Status.VolumeSnapshot)
 }
 
 // deleteBranchRoot deletes the root password Secret made for the branch.
@@ -575,6 +578,7 @@ func (e *Engine) availability(ctx context.Context, target engine.Target) engine.
 	info.Details = map[string]string{
 		"snapshotSource": source,
 		"standby":        fmt.Sprint(c.replication && source != c.primary),
+		"galera":         fmt.Sprint(c.galera),
 		"driver":         driver,
 		"copyOnWrite":    fmt.Sprint(volume.CopyOnWriteDrivers[driver]),
 	}

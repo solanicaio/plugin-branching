@@ -214,13 +214,22 @@ Galera), with these differences:
   that clones on the snapshot's node, such as ZFS LocalPV, they all run on
   the branch's node, which needs room for them, until rolled back or
   rebuilt.
+- Galera: rollback and promote restart the cluster from one node, the
+  restore point's primary or the one given the branch; the other nodes get
+  empty volumes and copy its data (SST) as they join, so every node has the
+  same data. The plugin has the operator bootstrap from that node
+  (`spec.galera.recovery.forceClusterBootstrapInPod`) and clears it once the
+  operator reports Galera ready.
+- The Branches tab shows on MariaDB instances, with instance branches only.
 - Instance deletion must delete its volumes for a deleted branch to free
   its snapshot (openeverest/provider-mariadb#126); the plugin deletes a
   branch's leftover PVCs otherwise.
 
 Measured on LKE with ZFS LocalPV (a 2-node replication instance, 4.5 GB):
 branch 67–72 s (including the root password rotation), reset 55–60 s,
-restore point 6 s, rollback 50–80 s, promote about 80 s.
+restore point 6 s, rollback 50–80 s, promote about 80 s. On a local k3d
+cluster with the CSI hostpath driver (small data), a 3-node Galera
+rollback took 2m12s and a promote 2m45s.
 
 ## Permissions
 

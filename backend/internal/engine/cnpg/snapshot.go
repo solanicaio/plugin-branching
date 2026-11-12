@@ -321,14 +321,18 @@ func (e *SnapshotEngine) Delete(ctx context.Context, _ engine.Target, branch *v1
 		}
 		return engine.Pending(engine.ReasonInProgress, "deleting the branch instance")
 	}
-	left, err := e.kit().CountSnapshots(ctx, branch.Namespace, BranchUIDLabel, string(branch.UID))
-	if err != nil || left == 0 {
+	k := e.kit()
+	left, err := k.CountSnapshots(ctx, branch.Namespace, BranchUIDLabel, string(branch.UID))
+	if err != nil {
 		return err
 	}
-	if err := e.kit().DeleteSnapshots(ctx, branch.Namespace, BranchUIDLabel, string(branch.UID)); err != nil {
-		return err
+	if left > 0 {
+		if err := k.DeleteSnapshots(ctx, branch.Namespace, BranchUIDLabel, string(branch.UID)); err != nil {
+			return err
+		}
+		return engine.Pending(engine.ReasonInProgress, "deleting the snapshots")
 	}
-	return engine.Pending(engine.ReasonInProgress, "deleting the snapshots")
+	return k.CollectAfterDeleting(ctx, branch.Namespace, branch.Status.VolumeSnapshot)
 }
 
 func (e *SnapshotEngine) Info(ctx context.Context, target engine.Target) (engine.InstanceInfo, error) {
@@ -368,6 +372,7 @@ func (e *SnapshotEngine) availability(ctx context.Context, target engine.Target)
 	info.Details = map[string]string{
 		"snapshotSource": source,
 		"standby":        fmt.Sprint(source != c.primary),
+		"checkpoint":     "true",
 		"driver":         driver,
 		"copyOnWrite":    fmt.Sprint(volume.CopyOnWriteDrivers[driver]),
 	}

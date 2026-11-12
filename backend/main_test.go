@@ -357,6 +357,26 @@ func TestListMergesMethods(t *testing.T) {
 	}
 }
 
+func TestListSnapshotOnlyProvider(t *testing.T) {
+	s, _ := newTestServer(t)
+	// Like provider-mariadb: no Clone engine, so no database list.
+	s.engines = map[engine.Key]engine.Engine{{Provider: testProvider, Method: v1alpha1.MethodSnapshot}: fakeSnapshotEngine{}}
+	rec := do(t, s, http.MethodGet, "/api/branches"+query, "reader", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), `"databases":[]`) {
+		t.Errorf("databases must be a list: %s", rec.Body)
+	}
+	var resp branchesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Instance.Supported || len(resp.Instance.Methods) != 1 || resp.Instance.Methods[0].Method != v1alpha1.MethodSnapshot {
+		t.Errorf("instance %+v", resp.Instance)
+	}
+}
+
 func TestDefaultInstanceName(t *testing.T) {
 	if got := defaultInstanceName("orders", "feature-x"); got != "orders-feature-x" {
 		t.Errorf("got %q", got)

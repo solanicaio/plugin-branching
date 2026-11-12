@@ -504,6 +504,11 @@ sequenceDiagram
   lineage terms, a clone pins its origin snapshot and the snapshot its
   volume: space is freed only once clones and snapshots are gone, so
   restore points cost space as the instance diverges from them.
+- **Collecting leftovers**: after each swap, and once a deleted restore
+  point's or branch's snapshots are gone from the storage, the plugin
+  deletes the snapshots finished operations took (a promoted branch's,
+  labeled `operation-uid`) that no PVC was made from any more, then
+  releases the retained volumes no snapshot refers to.
 
 **Reset** checkpoints a caught-up standby of the source (as for creating a
 branch), snapshots it, swaps the branch instance's volume, and deletes the
@@ -614,6 +619,20 @@ annotated `provider-mariadb.openeverest.io/bootstrap-instance`.
   reconfigures replication on start. On node-local copy-on-write storage
   they all run on the branch's node: it needs room for them. Rolling back to
   the restore point taken first puts each node back on its own volume.
+- **Galera** rollback and promote restart the cluster from one node: the
+  restore point's primary, or the node given the branch. The others get
+  empty volumes and copy its data (SST) when they join. Swapped-in volumes
+  look like a crash of every node (`seqno: -1`, no node safe to bootstrap),
+  and with every node's `gvwstate.dat` Galera re-forms the cluster on its
+  own (`pc.recovery`) with an unknown state: the nodes record position
+  `00000000-…:0`, the operator's recovery finds no node to bootstrap from
+  (its agent refuses a zero UUID), and the instance stays `Provisioning`.
+  Nodes snapshotted one after another could also hold different data. So
+  the plugin sets `spec.galera.recovery.forceClusterBootstrapInPod` while
+  the cluster is stopped, waits for `GaleraReady` (with the recovery's
+  `podsRestarted`), then removes it, for later recoveries to pick the most
+  advanced node. The other nodes lose copy-on-write until rebuilt another
+  way, like CloudNativePG standbys after a promote.
 
 Measured on LKE (ZFS LocalPV, mariadb-operator 26.10.2, MariaDB 12.3), a
 2-node replication instance with 4.5 GB:
@@ -627,10 +646,11 @@ Measured on LKE (ZFS LocalPV, mariadb-operator 26.10.2, MariaDB 12.3), a
 | Promote | about 80 s once the branch's node had room |
 | Undo a promotion (rollback) | 52 s |
 
-Rolling back a Galera cluster (lab, by hand) took 175 s: no node is safe to
-bootstrap from crash-consistent snapshots, so the operator's Galera
-recovery bootstraps the cluster; a hibernation that stops nodes in order
-would avoid it.
+Rolling back a Galera cluster (lab, by hand, before the forced bootstrap)
+took 175 s, and on a local k3d cluster it left the cluster unable to
+recover (see **Galera** above). With the forced bootstrap, on k3d with the
+CSI hostpath driver: rollback 2m12s, promote 2m45s, undoing the promotion
+2m54s, for a 3-node cluster with little data.
 
 ## API
 

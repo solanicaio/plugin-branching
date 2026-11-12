@@ -332,6 +332,15 @@ func (s *server) handleListBranches(w http.ResponseWriter, r *http.Request) {
 		info = &engine.InstanceInfo{Databases: []engine.Database{}}
 	}
 	info.Methods = methods
+	// Supported tells whether any method can branch the instance; each
+	// method says why it can't in its reason.
+	info.Supported = false
+	for _, m := range methods {
+		info.Supported = info.Supported || m.Supported
+	}
+	if info.Supported {
+		info.UnsupportedReason = ""
+	}
 	resp.Instance = info
 	writeJSON(w, http.StatusOK, resp)
 }

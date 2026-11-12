@@ -27,6 +27,7 @@ plugin:
       # Providers the backend has a branching engine for.
       providers:
         - provider-cloudnative-pg
+        - mariadb
 
 # Everest's name for the cluster the plugin runs in. The plugin branches only
 # that cluster's instances.
