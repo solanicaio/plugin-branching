@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -330,7 +331,44 @@ func (r *OperationReconciler) rollback(ctx context.Context, op *v1alpha1.Operati
 	if err != nil {
 		return engine.Failed(engine.ReasonUnsupported, "%v", err)
 	}
-	return ops.Rollback(ctx, target, &rp, p)
+	if err := ops.Rollback(ctx, target, &rp, p); err != nil {
+		return err
+	}
+	return r.followRollback(ctx, op, p)
+}
+
+// followRollback moves the branches whose database a rollback replaced
+// over to the restored one: a branch only resets, promotes and drops the
+// database with its recorded OID.
+func (r *OperationReconciler) followRollback(ctx context.Context, op *v1alpha1.Operation, p *engine.Progress) error {
+	replaced, restored := p.Get(engine.ProgressReplacedOID), p.Get(engine.ProgressRestoredOID)
+	if p.Done(stepBranchUpdated) || replaced == "" || restored == "" || replaced == restored {
+		return nil
+	}
+	oldOID, err := strconv.ParseInt(replaced, 10, 64)
+	if err != nil {
+		return fmt.Errorf("replaced OID %q: %w", replaced, err)
+	}
+	newOID, err := strconv.ParseInt(restored, 10, 64)
+	if err != nil {
+		return fmt.Errorf("restored OID %q: %w", restored, err)
+	}
+	var list v1alpha1.BranchList
+	if err := r.Client.List(ctx, &list, client.InNamespace(op.Namespace), client.MatchingFields{InstanceIndex: op.Spec.InstanceRef.Name}); err != nil {
+		return fmt.Errorf("list branches: %w", err)
+	}
+	for i := range list.Items {
+		b := &list.Items[i]
+		if methodOf(b.Spec.Method, v1alpha1.MethodClone) != v1alpha1.MethodClone || b.Status.PromotedAt != nil || b.Status.DatabaseOID != oldOID {
+			continue
+		}
+		if err := patchStatusOf(ctx, r.Client, b, func(b *v1alpha1.Branch) {
+			b.Status.DatabaseOID = newOID
+		}); err != nil {
+			return err
+		}
+	}
+	return p.Finish(ctx, stepBranchUpdated)
 }
 
 func (r *OperationReconciler) status(ctx context.Context, op *v1alpha1.Operation, phase, message string) error {

@@ -136,6 +136,18 @@ func UsesBranch(name string) func(*v1alpha1.Operation) bool {
 	return func(op *v1alpha1.Operation) bool { return op.Spec.BranchRef != nil && op.Spec.BranchRef.Name == name }
 }
 
+// blocksDeleting tells whether an operation must finish before the branch's
+// data is deleted: one on the branch, or for a Clone branch any rollback,
+// which may replace its database with one the branch doesn't recognize
+// until the rollback moves it over.
+func blocksDeleting(branch *v1alpha1.Branch) func(*v1alpha1.Operation) bool {
+	clone := branch.Spec.Method == "" || branch.Spec.Method == v1alpha1.MethodClone
+	uses := UsesBranch(branch.Name)
+	return func(op *v1alpha1.Operation) bool {
+		return uses(op) || (clone && op.Spec.Type == v1alpha1.OperationRollback)
+	}
+}
+
 // UsesRestorePoint tells whether an operation rolls back to, or takes first,
 // the restore point.
 func UsesRestorePoint(name string) func(*v1alpha1.Operation) bool {

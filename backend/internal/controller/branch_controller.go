@@ -188,7 +188,7 @@ func (r *Reconciler) finalize(ctx context.Context, branch *v1alpha1.Branch, inst
 	if !controllerutil.ContainsFinalizer(branch, Finalizer) {
 		return ctrl.Result{}, nil
 	}
-	if op, err := ActiveOperation(ctx, r.Client, branch.Namespace, branch.Spec.InstanceRef.Name, UsesBranch(branch.Name)); err != nil || op != "" {
+	if op, err := ActiveOperation(ctx, r.Client, branch.Namespace, branch.Spec.InstanceRef.Name, blocksDeleting(branch)); err != nil || op != "" {
 		if err != nil {
 			return ctrl.Result{}, err
 		}

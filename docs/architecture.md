@@ -538,6 +538,18 @@ name, clears the branch's comment so deleting the Branch doesn't drop it,
 and drops the aside one (the restore point taken first keeps it). Renames
 terminate the database's sessions and retry while clients reconnect.
 
+Both record the OID of the database they set aside and drop the aside
+database only if it still has it. Promote checks the branch database (its
+OID) before renaming anything, and if the branch database changed after
+the source was set aside, it puts the source back and fails: a failed
+promotion leaves the source under its name. A rollback of a branch's own
+database keeps the branch's comment on the restored database and records
+the replaced and restored OIDs (`replaced.oid`, `restored.oid` in the
+Operation's progress); the operation controller moves the Branch with the
+replaced OID to the restored one, so it can still be reset, promoted and
+dropped. A Clone Branch being deleted waits for unfinished rollbacks on its
+instance, which may be moving it.
+
 ### Measured
 
 On the LKE lab, `orders` with a primary and a standby, 3 GB:

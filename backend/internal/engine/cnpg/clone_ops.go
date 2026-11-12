@@ -3,6 +3,8 @@ package cnpg
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -51,7 +53,9 @@ func (e *Engine) Reset(ctx context.Context, target engine.Target, branch *v1alph
 
 // Promote renames the source database aside, renames the branch database to
 // the source's name, and drops the old one: the restore point taken before
-// keeps it. Applications reconnect to the same database name.
+// keeps it. Applications reconnect to the same database name. The branch
+// database is checked before anything changes, and the source is put back
+// if it changed meanwhile: a failed promotion leaves the source in place.
 func (e *Engine) Promote(ctx context.Context, target engine.Target, branch *v1alpha1.Branch, p *engine.Progress) error {
 	src, name := branch.Spec.Source.Database, branch.Status.Database
 	aside := asideName(src, "pre", p.Get(ProgressID))
@@ -62,6 +66,27 @@ func (e *Engine) Promote(ctx context.Context, target engine.Target, branch *v1al
 	defer s.close(ctx)
 
 	if !p.Done("source-aside") {
+		d, err := database(ctx, s, name)
+		if err != nil {
+			return err
+		}
+		if d == nil {
+			return engine.Failed(engine.ReasonDatabaseMissing, "the branch database %q no longer exists", name)
+		}
+		if d.oid != branch.Status.DatabaseOID {
+			return engine.Failed(engine.ReasonDatabaseExists, "database %q isn't the branch's", name)
+		}
+		if p.Get("source.oid") == "" {
+			sd, err := database(ctx, s, src)
+			if err != nil {
+				return err
+			}
+			if sd != nil {
+				if err := p.Set(ctx, "source.oid", strconv.FormatInt(sd.oid, 10)); err != nil {
+					return err
+				}
+			}
+		}
 		if err := e.renameIfPresent(ctx, s, src, aside); err != nil {
 			return err
 		}
@@ -74,13 +99,26 @@ func (e *Engine) Promote(ctx context.Context, target engine.Target, branch *v1al
 		if err != nil {
 			return err
 		}
-		if d != nil {
-			if d.oid != branch.Status.DatabaseOID {
-				return engine.Failed(engine.ReasonDatabaseExists, "database %q isn't the branch's", name)
-			}
+		promoted, err := database(ctx, s, src)
+		if err != nil {
+			return err
+		}
+		switch {
+		case d != nil && d.oid == branch.Status.DatabaseOID && promoted == nil:
 			if err := e.renameIfPresent(ctx, s, name, src); err != nil {
 				return err
 			}
+		case promoted != nil && promoted.oid == branch.Status.DatabaseOID:
+			// Renamed before an interruption.
+		default:
+			back, err := e.putBack(ctx, s, aside, src, p.Get("source.oid"))
+			if err != nil {
+				return err
+			}
+			if !back && p.Get("source.oid") != "" {
+				return engine.Failed(engine.ReasonDatabaseMissing, "the branch database %q changed during the promotion, and %q is taken: the source is kept as %q", name, src, aside)
+			}
+			return engine.Failed(engine.ReasonDatabaseMissing, "the branch database %q changed during the promotion; %q is unchanged", name, src)
 		}
 		// The database is the source now: deleting the branch must not drop it.
 		if err := s.clearComment(ctx, src); err != nil {
@@ -91,7 +129,7 @@ func (e *Engine) Promote(ctx context.Context, target engine.Target, branch *v1al
 		}
 	}
 	if !p.Done("aside-dropped") {
-		if err := s.dropDatabase(ctx, aside); err != nil {
+		if err := e.dropAside(ctx, s, aside, p.Get("source.oid")); err != nil {
 			return err
 		}
 		if err := p.Finish(ctx, "aside-dropped"); err != nil {
@@ -99,6 +137,38 @@ func (e *Engine) Promote(ctx context.Context, target engine.Target, branch *v1al
 		}
 	}
 	return nil
+}
+
+// putBack renames a database set aside back to its name, if it's still the
+// one set aside and nothing took the name. It tells whether the database is
+// under its name.
+func (e *Engine) putBack(ctx context.Context, s session, aside, name, oid string) (bool, error) {
+	d, err := database(ctx, s, aside)
+	if err != nil {
+		return false, err
+	}
+	if d == nil || strconv.FormatInt(d.oid, 10) != oid {
+		cur, err := database(ctx, s, name)
+		return err == nil && cur != nil && strconv.FormatInt(cur.oid, 10) == oid, err
+	}
+	taken, err := database(ctx, s, name)
+	if err != nil || taken != nil {
+		return false, err
+	}
+	return true, e.renameIfPresent(ctx, s, aside, name)
+}
+
+// dropAside drops a database set aside, only if it's the one that was: its
+// OID is the one recorded before renaming it.
+func (e *Engine) dropAside(ctx context.Context, s session, aside, oid string) error {
+	d, err := database(ctx, s, aside)
+	if err != nil || d == nil {
+		return err
+	}
+	if strconv.FormatInt(d.oid, 10) != oid {
+		return engine.Failed(engine.ReasonDatabaseExists, "database %q isn't the one set aside", aside)
+	}
+	return s.dropDatabase(ctx, aside)
 }
 
 // CreateRestorePoint clones the database into a database of its own, which
@@ -137,7 +207,10 @@ func (e *Engine) DeleteRestorePoint(ctx context.Context, target engine.Target, r
 
 // Rollback renames the database aside, clones the restore point back under
 // its name, and drops the old one. The restore point stays, for another
-// rollback.
+// rollback. The restored database keeps a branch's comment, and the OIDs of
+// the replaced and restored databases are recorded
+// (engine.ProgressReplacedOID, engine.ProgressRestoredOID) for the branch
+// whose database it is to follow.
 func (e *Engine) Rollback(ctx context.Context, target engine.Target, rp *v1alpha1.RestorePoint, p *engine.Progress) error {
 	name, copyName := rp.Spec.Database, rp.Status.Database
 	aside := asideName(name, "rb", p.Get(ProgressID))
@@ -155,6 +228,17 @@ func (e *Engine) Rollback(ctx context.Context, target engine.Target, rp *v1alpha
 	}
 
 	if !p.Done("aside") {
+		if p.Get(engine.ProgressReplacedOID) == "" {
+			d, err := database(ctx, s, name)
+			if err != nil {
+				return err
+			}
+			if d != nil {
+				if err := p.Set(ctx, engine.ProgressReplacedOID, strconv.FormatInt(d.oid, 10), "replaced.comment", d.comment); err != nil {
+					return err
+				}
+			}
+		}
 		if err := e.renameIfPresent(ctx, s, name, aside); err != nil {
 			return err
 		}
@@ -163,19 +247,36 @@ func (e *Engine) Rollback(ctx context.Context, target engine.Target, rp *v1alpha
 		}
 	}
 	if !p.Done("restored") {
-		if d, err := database(ctx, s, name); err != nil {
+		d, err := database(ctx, s, name)
+		if err != nil {
 			return err
-		} else if d == nil {
+		}
+		if d == nil {
 			if err := s.cloneDatabase(ctx, name, copyName, saved.owner); err != nil {
 				return fmt.Errorf("clone database %q: %w", copyName, err)
 			}
+			if d, err = database(ctx, s, name); err != nil {
+				return err
+			}
+			if d == nil {
+				return fmt.Errorf("database %q not found after cloning it", name)
+			}
+		}
+		// A branch's database stays marked as the branch's.
+		if comment := p.Get("replaced.comment"); strings.HasPrefix(comment, CommentPrefix) {
+			if err := s.commentDatabase(ctx, name, comment); err != nil {
+				return err
+			}
+		}
+		if err := p.Set(ctx, engine.ProgressRestoredOID, strconv.FormatInt(d.oid, 10)); err != nil {
+			return err
 		}
 		if err := p.Finish(ctx, "restored"); err != nil {
 			return err
 		}
 	}
 	if !p.Done("aside-dropped") {
-		if err := s.dropDatabase(ctx, aside); err != nil {
+		if err := e.dropAside(ctx, s, aside, p.Get(engine.ProgressReplacedOID)); err != nil {
 			return err
 		}
 		if err := p.Finish(ctx, "aside-dropped"); err != nil {
