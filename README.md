@@ -172,8 +172,10 @@ Measured on LKE with ZFS LocalPV (a 2-node `orders` instance, 3 GB):
 Things to know:
 
 - Snapshot operations restart the instance (CloudNativePG hibernation):
-  its clients are disconnected for the duration. Clone operations
-  disconnect the database's sessions only.
+  its clients are disconnected for the duration. The plugin hibernates with
+  a fast shutdown (`smartShutdownTimeout` is set to 0 for the swap, then put
+  back), so it doesn't wait up to 3 minutes for pooled clients to
+  disconnect. Clone operations disconnect the database's sessions only.
 - A rollback needs the instance's primary to be the one the restore point
   was taken on: switch over first otherwise. Instances added since are
   rebuilt from the primary.

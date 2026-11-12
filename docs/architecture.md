@@ -256,6 +256,10 @@ practice they don't block branching.
 `STRATEGY FILE_COPY` forces a checkpoint before and after the copy, so the
 files on disk are consistent. On a server with many dirty buffers that first
 checkpoint is the slowest part of a branch, and it adds I/O to the instance.
+The plugin runs a `CHECKPOINT` before terminating the source's sessions, so
+the forced one has little left to write while they're kept out: under 2,300
+TPS of pgbench-like writes on ZFS, the clients' longest pause went from
+0.62–0.84 s to 0.37 s.
 
 ### Storage
 
@@ -480,14 +484,21 @@ sequenceDiagram
   participant C as plugin controller
   participant P as CloudNativePG
   participant K as Kubernetes / ZFS LocalPV
-  C->>P: annotate the Cluster cnpg.io/hibernation=on
-  P->>P: stop the instances (shutdown checkpoint), keep the PVCs
+  C->>P: smartShutdownTimeout=0 (kept in an annotation), then cnpg.io/hibernation=on
+  P->>P: stop the instances (fast shutdown, checkpoint), keep the PVCs
   C->>K: keep the old PV (Retain) if a snapshot of it is still needed
   C->>K: delete the PVC, create one with the same name, labels and annotations from the snapshot
-  C->>P: cnpg.io/hibernation=off
+  C->>P: cnpg.io/hibernation=off, smartShutdownTimeout put back
   P->>P: start the instances on the new volumes (same names: same endpoint, Secrets, roles)
 ```
 
+- **Fast shutdown.** CloudNativePG stops an instance with a smart shutdown,
+  which waits up to `smartShutdownTimeout` (180 s by default) for clients to
+  disconnect; pooled clients don't, and kept writing to data the swap
+  discards. The plugin sets it to 0 before hibernating (keeping the value in
+  the `plugin-branching.plugins.openeverest.io/smart-shutdown-timeout`
+  annotation) and puts it back on wake-up: a rollback with 16 connected
+  clients went from 3m23s to 23 s, the same ~20 s of downtime.
 - **Hibernation** is CloudNativePG's: the provider leaves the annotation
   alone (server-side apply). It is the one way to stop every instance
   while keeping the Cluster, its Services and Secrets. The Instance shows

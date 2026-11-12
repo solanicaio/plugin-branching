@@ -127,7 +127,7 @@ export const Messages = {
   databaseInvalid: 'Use up to 63 lowercase letters, digits and underscores, starting with a letter or an underscore.',
   terminate: 'Disconnect the source’s clients while copying',
   terminateHelp:
-    'PostgreSQL copies a database only while nobody else is connected to it. Clients of the source are disconnected for the duration of the copy — usually well under a second — and reconnect. Without this, the branch waits until the source is idle.',
+    'PostgreSQL copies a database only while nobody else is connected to it. Clients of the source are disconnected for the duration of the copy (a fraction of a second when idle, seconds when busy) and reconnect. Without this, the branch waits until the source is idle.',
   deleteTitle: (name: string) => `Delete branch ${name}?`,
   deleteBody: (target: string) => `The ${target} and everything written to it are deleted. Its source isn't affected.`,
   connectHint: (database: string, owner?: string) =>

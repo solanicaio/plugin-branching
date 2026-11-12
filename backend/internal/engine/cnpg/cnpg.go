@@ -200,6 +200,11 @@ func (e *Engine) clone(ctx context.Context, s session, branch *v1alpha1.Branch, 
 		attempts = 1
 	}
 	terminated := 0
+	// FILE_COPY starts with a checkpoint, while the source's sessions are
+	// kept out; flushing first leaves it little to write on a busy source.
+	if err := s.checkpoint(ctx); err != nil {
+		return 0, 0, err
+	}
 	for attempt := 1; ; attempt++ {
 		if terminate {
 			n, err := s.terminateOtherSessions(ctx, source)

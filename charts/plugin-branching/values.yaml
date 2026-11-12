@@ -45,3 +45,9 @@ resources:
   requests:
     cpu: 50m
     memory: 96Mi
+
+# Scheduling of the plugin's pod.
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""

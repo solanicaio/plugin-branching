@@ -46,7 +46,9 @@ type fakeSession struct {
 	lsn         string
 	replayed    string
 	checkpoints int
-	renames     []string
+	// checkpointsAtTerminate is checkpoints when sessions were last terminated.
+	checkpointsAtTerminate int
+	renames                []string
 }
 
 func newFakeSession() *fakeSession {
@@ -95,6 +97,7 @@ func (f *fakeSession) canActAs(_ context.Context, role string) (bool, error) {
 func (f *fakeSession) otherSessions(context.Context, string) (int, error) { return f.sessions, nil }
 
 func (f *fakeSession) terminateOtherSessions(context.Context, string) (int, error) {
+	f.checkpointsAtTerminate = f.checkpoints
 	n := f.sessions
 	f.terminated += n
 	f.sessions = 0
@@ -300,6 +303,10 @@ func TestCreateClonesAndTerminatesSourceSessions(t *testing.T) {
 	}
 	if res.TerminatedConnections != 2 || res.Duration != 100*time.Millisecond {
 		t.Errorf("terminated %d duration %s", res.TerminatedConnections, res.Duration)
+	}
+	// Flushed before the source's sessions were kept out.
+	if h.session.checkpointsAtTerminate != 1 {
+		t.Errorf("%d checkpoints before terminating sessions, want 1", h.session.checkpointsAtTerminate)
 	}
 	if res.ReplicasCopyOnWrite != nil {
 		t.Error("no replicas, yet ReplicasCopyOnWrite is set")
