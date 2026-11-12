@@ -237,10 +237,10 @@ rollback took 2m12s and a promote 2m45s.
 
 | Action (UI/API) | Requires (Everest RBAC) |
 |---|---|
-| See the Branches tab | `use` on the plugin (`plugins`, `<cluster>/plugin-branching`) |
+| See the Branches tab | access to the plugin: `p, <role>, plugins, *, <cluster>/plugin-branching` (OpenEverest's proxy also accepts `use` on `plugin/plugin-branching`, which its policy validator rejects as of 2026-11) |
 | List branches | `read` on the instance |
 | Create and delete branches | `read-connection` on the instance |
-| Create a Snapshot branch | also the right to create its Instance (checked with a dry run as the caller) |
+| Create a Snapshot branch | also the right to create its Instance, which in OpenEverest is `create` on instances and `read` on the provider (checked with a dry run as the caller) |
 | Delete a Snapshot branch | also the right to delete its Instance (the plugin deletes it through the Everest API as the caller) |
 | Reset a branch, create a restore point | `read-connection` on the instance; resetting a Snapshot branch also the right to update its Instance |
 | Promote a branch, roll back, delete a restore point | also the right to update the instance (checked with a dry run as the caller): its data is replaced, or the copy of its data from before is |

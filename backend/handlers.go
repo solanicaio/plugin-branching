@@ -470,7 +470,7 @@ func (s *server) snapshotSpec(ctx context.Context, a access, eng engine.Engine, 
 	if err := s.everest.createInstanceDryRun(ctx, a.token, a.ref, body); err != nil {
 		var se *statusError
 		if errors.As(err, &se) && (se.status == http.StatusUnauthorized || se.status == http.StatusForbidden) {
-			return &statusError{status: http.StatusForbidden, message: "a Snapshot branch is a new instance: creating it requires the permission to create instances in the namespace"}
+			return &statusError{status: http.StatusForbidden, message: "a Snapshot branch is a new instance: creating it requires the permissions to create one in the namespace (create on instances, and read on the provider)"}
 		}
 		return err
 	}

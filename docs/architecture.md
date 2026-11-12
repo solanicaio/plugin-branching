@@ -692,7 +692,7 @@ endpoint takes `?namespace=&instance=`.
 
 | Action | Requires (Everest RBAC) |
 |---|---|
-| See the tab | `use` on the plugin |
+| See the tab | access to the plugin (`plugins`, `*`, `<cluster>/plugin-branching`) |
 | List branches | `read` on the instance |
 | Create and delete branches | `read-connection` on the instance: a branch copies the source's data, which whoever can read the instance's credentials can already do |
 | Create a Snapshot branch | also the right to create that Instance: the API dry-runs its creation through the Everest API as the caller, which also runs the provider's admission checks |
