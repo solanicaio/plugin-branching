@@ -256,8 +256,14 @@ func (r *OperationReconciler) promote(ctx context.Context, op *v1alpha1.Operatio
 		return engine.Failed(engine.ReasonUnsupported, "%v", err)
 	}
 
-	// A restore point of the source first, to undo the promotion.
+	// A restore point of the source first, to undo the promotion; not for
+	// a promotion the engine can't make.
 	if op.Status.RestorePoint == "" {
+		if checker, ok := ops.(engine.PromoteChecker); ok {
+			if err := checker.CanPromote(ctx, target, b); err != nil {
+				return err
+			}
+		}
 		rp := &v1alpha1.RestorePoint{
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace: op.Namespace,
