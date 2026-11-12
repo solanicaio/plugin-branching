@@ -714,7 +714,8 @@ The plugin acts on the cluster it runs in, so requests for another
 | Situation | Result |
 |---|---|
 | Not PostgreSQL 18 | `Failed`, `UnsupportedVersion` |
-| Source missing, a system database, or owned by a superuser or operator role | `Failed`, `InvalidSource` |
+| Source missing: it may be made by something applied along with the branch, such as a branch of a branch or a restore point of one | `Pending`, `InvalidSource`, retried every 10 s |
+| Source a system database, or owned by a superuser or operator role | `Failed`, `InvalidSource` |
 | The branch's database name is taken | `Failed`, `DatabaseExists` |
 | Source in use with `sourceConnections: Fail`, or clients reconnect faster than the retries | `Pending`, `SourceBusy`, retried with backoff |
 | Cluster not ready, role not applied yet | `Pending`, retried |

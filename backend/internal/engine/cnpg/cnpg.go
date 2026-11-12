@@ -130,7 +130,9 @@ func (e *Engine) Create(ctx context.Context, target engine.Target, branch *v1alp
 		return engine.Result{}, err
 	}
 	if source == nil {
-		return engine.Result{}, engine.Failed(engine.ReasonInvalidSource, "source database %q doesn't exist", sourceName)
+		// Retried: applied together with what makes it, such as a branch of
+		// a branch or a restore point of one, the source may not exist yet.
+		return engine.Result{}, engine.Pending(engine.ReasonInvalidSource, "source database %q doesn't exist (yet)", sourceName)
 	}
 	if reason := branchable(*source); reason != "" {
 		return engine.Result{}, engine.Failed(engine.ReasonInvalidSource, "source database %q can't be branched: %s", sourceName, reason)

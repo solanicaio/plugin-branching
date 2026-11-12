@@ -437,10 +437,6 @@ func TestCreateRejects(t *testing.T) {
 			mutate: func(s *fakeSession, _ *v1alpha1.Branch) { s.info = serverInfo{versionNum: 170005, version: "17.5"} },
 			reason: engine.ReasonUnsupportedVersion,
 		},
-		"missing source": {
-			mutate: func(_ *fakeSession, b *v1alpha1.Branch) { b.Spec.Source.Database = "nope" },
-			reason: engine.ReasonInvalidSource,
-		},
 		"system source": {
 			mutate: func(_ *fakeSession, b *v1alpha1.Branch) { b.Spec.Source.Database = "postgres" },
 			reason: engine.ReasonInvalidSource,
@@ -482,6 +478,20 @@ func TestCreateRejects(t *testing.T) {
 				t.Error("changed the database")
 			}
 		})
+	}
+}
+
+// A source that doesn't exist yet is waited for: GitOps applies a branch of
+// a branch, or a restore point of one, along with what makes the source.
+func TestCreateWaitsForAMissingSource(t *testing.T) {
+	h := readyHarness(t, 1)
+	b := newBranch("")
+	b.Spec.Source.Database = "app_feature_y"
+	_, err := h.engine.Create(context.Background(), target, b, engine.Hooks{})
+	wantPending(t, err, engine.ReasonInvalidSource)
+	h.session.dbs = append(h.session.dbs, dbInfo{oid: 17000, name: "app_feature_y", owner: "app"})
+	if _, err := h.engine.Create(context.Background(), target, b, engine.Hooks{}); err != nil {
+		t.Fatalf("once the source exists: %v", err)
 	}
 }
 
