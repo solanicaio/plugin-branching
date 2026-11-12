@@ -30,13 +30,25 @@ type suspended struct {
 	// provider-mariadb to replace it, when the data is another instance's.
 	root   string
 	rotate bool
+	// bootstrap is the Galera node the cluster starts from; the others are
+	// given empty volumes and copy its data (SST) when they join.
+	bootstrap string
 }
 
 func (s *suspended) Name() string      { return s.c.name }
 func (s *suspended) Namespace() string { return s.c.namespace }
 
+// Stop pauses the operator and scales the StatefulSet to 0. For Galera, it
+// also has the operator bootstrap the cluster from one node once it runs
+// again: swapped-in volumes look like a crash of every node, after which
+// Galera can't tell their positions, and re-forming the cluster on its own
+// (pc.recovery) loses them, so the operator's recovery can't pick a node.
 func (s *suspended) Stop(ctx context.Context) error {
-	if err := s.e.patch(ctx, MariaDBGVK, s.c.namespace, s.c.name, `{"spec":{"suspend":true}}`); err != nil {
+	patch := `{"spec":{"suspend":true}}`
+	if s.c.galera && s.bootstrap != "" {
+		patch = fmt.Sprintf(`{"spec":{"suspend":true,"galera":{"recovery":{"forceClusterBootstrapInPod":%q}}}}`, s.bootstrap)
+	}
+	if err := s.e.patch(ctx, MariaDBGVK, s.c.namespace, s.c.name, patch); err != nil {
 		return err
 	}
 	return s.e.patch(ctx, StatefulSetGVK, s.c.namespace, s.c.name, `{"spec":{"replicas":0}}`)
@@ -80,7 +92,9 @@ func (s *suspended) Start(ctx context.Context) error {
 }
 
 // Ready is when every node serves: the MariaDB's own status is stale while
-// the operator is paused.
+// the operator is paused. A Galera cluster bootstrapped from one node is
+// ready once the operator's recovery is over; the forced bootstrap is
+// cleared then, for later recoveries to pick the most advanced node.
 func (s *suspended) Ready(ctx context.Context) (bool, error) {
 	ready, err := s.e.readyPods(ctx, s.c.namespace, s.c.name)
 	if err != nil {
@@ -91,7 +105,55 @@ func (s *suspended) Ready(ctx context.Context) (bool, error) {
 			return false, nil
 		}
 	}
+	if !s.c.galera || s.bootstrap == "" {
+		return true, nil
+	}
+	mdb, err := s.e.kit().Object(ctx, MariaDBGVK, s.c.namespace, s.c.name)
+	if err != nil || mdb == nil {
+		return false, err
+	}
+	if !galeraRecovered(mdb) {
+		return false, nil
+	}
+	if _, forced, _ := unstructured.NestedString(mdb.Object, "spec", "galera", "recovery", "forceClusterBootstrapInPod"); forced {
+		if err := s.e.patch(ctx, MariaDBGVK, s.c.namespace, s.c.name, `{"spec":{"galera":{"recovery":{"forceClusterBootstrapInPod":null}}}}`); err != nil {
+			return false, err
+		}
+	}
 	return true, nil
+}
+
+// galeraRecovered tells whether the operator reports the Galera cluster
+// ready, with any recovery over: the operator keeps the last recovery's
+// status, with podsRestarted once its bootstrap is done.
+func galeraRecovered(mdb *unstructured.Unstructured) bool {
+	if recovery, found, _ := unstructured.NestedMap(mdb.Object, "status", "galeraRecovery"); found {
+		if restarted, _ := recovery["podsRestarted"].(bool); !restarted {
+			return false
+		}
+	}
+	conditions, _, _ := unstructured.NestedSlice(mdb.Object, "status", "conditions")
+	for _, cond := range conditions {
+		if m, _ := cond.(map[string]any); m["type"] == "GaleraReady" {
+			return m["status"] == "True"
+		}
+	}
+	return false
+}
+
+// galeraSwaps gives the bootstrap node the snapshot and the other nodes
+// empty volumes: they copy the bootstrap node's data when they join, so
+// every node has the same data.
+func galeraSwaps(c cluster, bootstrap, snapshot string) []volume.Swap {
+	swaps := make([]volume.Swap, 0, c.replicas)
+	for _, pod := range c.pods() {
+		sw := volume.Swap{PVC: pvcName(pod)}
+		if pod == bootstrap {
+			sw.Snapshot = snapshot
+		}
+		swaps = append(swaps, sw)
+	}
+	return swaps
 }
 
 func (s *suspended) KeepAnnotation(key string) bool {
@@ -309,7 +371,7 @@ func (e *Engine) Reset(ctx context.Context, target engine.Target, branch *v1alph
 			return engine.Result{}, err
 		}
 	}
-	if err := k.CollectRetainedVolumes(ctx); err != nil {
+	if err := k.CollectLeftovers(ctx); err != nil {
 		return engine.Result{}, err
 	}
 	at, _ := time.Parse(time.RFC3339, p.Get("snapshotAt"))
@@ -322,11 +384,12 @@ func (e *Engine) Reset(ctx context.Context, target engine.Target, branch *v1alph
 }
 
 // Promote snapshots the branch and swaps that in as every node's volume of
-// the source: the source keeps its Instance, endpoint and user password;
-// its root password is replaced. Its old volumes are retained while the
-// restore point taken before keeps snapshots of them. On storage that
-// clones a snapshot on its node, such as ZFS LocalPV, the source's nodes
-// all run on the branch's node until rebuilt.
+// the source (for Galera, one node's; the others copy it when they join):
+// the source keeps its Instance, endpoint and user password; its root
+// password is replaced. Its old volumes are retained while the restore
+// point taken before keeps snapshots of them. On storage that clones a
+// snapshot on its node, such as ZFS LocalPV, the source's nodes all run on
+// the branch's node until rebuilt.
 func (e *Engine) Promote(ctx context.Context, target engine.Target, branch *v1alpha1.Branch, p *engine.Progress) error {
 	name := branch.Status.Instance
 	if name == "" {
@@ -372,11 +435,17 @@ func (e *Engine) Promote(ctx context.Context, target engine.Target, branch *v1al
 	if err != nil {
 		return err
 	}
-	swaps := make([]volume.Swap, 0, c.replicas)
-	for _, pod := range c.pods() {
-		swaps = append(swaps, volume.Swap{PVC: pvcName(pod), Snapshot: snapName})
+	w := &suspended{e: e, c: c, root: root, rotate: true}
+	var swaps []volume.Swap
+	if c.galera {
+		w.bootstrap = c.primary
+		swaps = galeraSwaps(c, w.bootstrap, snapName)
+	} else {
+		for _, pod := range c.pods() {
+			swaps = append(swaps, volume.Swap{PVC: pvcName(pod), Snapshot: snapName})
+		}
 	}
-	if err := k.SwapVolumes(ctx, &suspended{e: e, c: c, root: root, rotate: true}, swaps, p, "swap"); err != nil {
+	if err := k.SwapVolumes(ctx, w, swaps, p, "swap"); err != nil {
 		return err
 	}
 	if err := e.settled(ctx, target.Namespace, target.Instance); err != nil {
@@ -385,7 +454,7 @@ func (e *Engine) Promote(ctx context.Context, target engine.Target, branch *v1al
 	if err := e.resync(ctx, target.Namespace, target.Instance, p.Get(engine.ProgressID)); err != nil {
 		return err
 	}
-	return k.CollectRetainedVolumes(ctx)
+	return k.CollectLeftovers(ctx)
 }
 
 // CreateRestorePoint snapshots every node, replicas first: once all
@@ -486,11 +555,12 @@ func (e *Engine) DeleteRestorePoint(ctx context.Context, _ engine.Target, rp *v1
 		}
 		return engine.Pending(engine.ReasonInProgress, "deleting %d volume snapshot contents", n)
 	}
-	return k.CollectRetainedVolumes(ctx)
+	return k.CollectLeftovers(ctx)
 }
 
 // Rollback swaps the restore point's snapshots in as the nodes' volumes,
-// with the root password they hold.
+// with the root password they hold. A Galera cluster restarts from the
+// snapshot of the node that was the primary; the others copy it.
 func (e *Engine) Rollback(ctx context.Context, target engine.Target, rp *v1alpha1.RestorePoint, p *engine.Progress) error {
 	var primary string
 	byPod := map[string]string{}
@@ -511,7 +581,7 @@ func (e *Engine) Rollback(ctx context.Context, target engine.Target, rp *v1alpha
 			return engine.Failed(engine.ReasonUnsupportedSource, "the primary changed since the restore point (it was %s, it's %s): switch over to %s first", primary, c.primary, primary)
 		}
 		for _, pod := range c.pods() {
-			if byPod[pod] == "" {
+			if byPod[pod] == "" && (!c.galera || pod == primary) {
 				return engine.Failed(engine.ReasonUnsupportedSource, "node %s was added since the restore point", pod)
 			}
 		}
@@ -523,16 +593,24 @@ func (e *Engine) Rollback(ctx context.Context, target engine.Target, rp *v1alpha
 	if err != nil {
 		return err
 	}
-	swaps := make([]volume.Swap, 0, c.replicas)
-	for _, pod := range c.pods() {
-		swaps = append(swaps, volume.Swap{PVC: pvcName(pod), Snapshot: byPod[pod]})
+	w := &suspended{e: e, c: c, root: root}
+	var swaps []volume.Swap
+	if c.galera {
+		// Galera nodes' snapshots are taken one after another while the
+		// cluster runs: one node's is the restore point, the others copy it.
+		w.bootstrap = primary
+		swaps = galeraSwaps(c, primary, byPod[primary])
+	} else {
+		for _, pod := range c.pods() {
+			swaps = append(swaps, volume.Swap{PVC: pvcName(pod), Snapshot: byPod[pod]})
+		}
 	}
 	k := e.kit()
-	if err := k.SwapVolumes(ctx, &suspended{e: e, c: c, root: root}, swaps, p, "swap"); err != nil {
+	if err := k.SwapVolumes(ctx, w, swaps, p, "swap"); err != nil {
 		return err
 	}
 	if err := e.resync(ctx, target.Namespace, target.Instance, p.Get(engine.ProgressID)); err != nil {
 		return err
 	}
-	return k.CollectRetainedVolumes(ctx)
+	return k.CollectLeftovers(ctx)
 }

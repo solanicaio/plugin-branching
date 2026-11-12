@@ -187,7 +187,7 @@ export const BranchesTab = ({ namespace, instanceName }: BranchesTabProps) => {
         <Box>
           <Typography variant="h6">{Messages.title}</Typography>
           <Typography variant="body2" color="text.secondary">
-            {Messages.subtitle}
+            {Messages.subtitle(cloneSupported)}
           </Typography>
         </Box>
         <Tooltip title={canManage ? '' : Messages.readOnly}>

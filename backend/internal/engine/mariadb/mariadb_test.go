@@ -9,6 +9,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -583,5 +584,103 @@ func TestTakeSnapshotRecordsTheRootPasswordFirst(t *testing.T) {
 	}
 	if got := string(h.secret(snapshotRootSecretName("snap")).Data[rootPasswordKey]); got != "shop-root" {
 		t.Errorf("retry recorded %s", got)
+	}
+}
+
+// galeraSource is shop as a 3-node Galera cluster.
+func galeraSource() []client.Object {
+	mdb := mariaDB(source, 3, false, "shop-0")
+	_ = unstructured.SetNestedField(mdb.Object, true, "spec", "galera", "enabled")
+	return append(storageObjects(),
+		instance(source, "Ready", nil), mdb, statefulSet(source, 3),
+		pod("shop-0", source, "10.0.0.10"), pod("shop-1", source, "10.0.0.11"), pod("shop-2", source, "10.0.0.12"),
+		pvc("shop-0", source), pvc("shop-1", source), pvc("shop-2", source),
+		secret(rootSecretName(source), "shop-root"), secret(internalSecretName(source), "shop-root"),
+	)
+}
+
+// galeraOperator plays mariadb-operator's recovery: once resumed with a
+// forced bootstrap, it reports the cluster ready. It returns the pod the
+// bootstrap was forced in, if any.
+func (h *harness) galeraOperator() string {
+	h.t.Helper()
+	mdb := h.get(MariaDBGVK, source)
+	forced, _, _ := unstructured.NestedString(mdb.Object, "spec", "galera", "recovery", "forceClusterBootstrapInPod")
+	if suspended, _, _ := unstructured.NestedBool(mdb.Object, "spec", "suspend"); forced != "" && !suspended {
+		_ = unstructured.SetNestedSlice(mdb.Object, []any{map[string]any{"type": "GaleraReady", "status": "True"}}, "status", "conditions")
+		if err := h.client.Update(context.Background(), mdb); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	return forced
+}
+
+func TestGaleraRollbackBootstrapsFromOneNode(t *testing.T) {
+	h := newHarness(t, galeraSource()...)
+	target := engine.Target{Namespace: ns, Instance: source}
+	rp := &v1alpha1.RestorePoint{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "rp1", UID: "rp-uid"},
+		Status: v1alpha1.RestorePointStatus{Snapshots: []v1alpha1.RestorePointSnapshot{
+			{Instance: "shop-1", VolumeSnapshot: "rp-shop-1"}, {Instance: "shop-2", VolumeSnapshot: "rp-shop-2"},
+			{Instance: "shop-0", VolumeSnapshot: "rp-shop-0", Primary: true},
+		}},
+	}
+	// The root password recorded with the restore point's snapshot.
+	if err := h.client.Create(context.Background(), secret(snapshotRootSecretName("rp-shop-0"), "shop-root")); err != nil {
+		t.Fatal(err)
+	}
+	ips := []string{"10.0.0.10", "10.0.0.11", "10.0.0.12"}
+	p := &engine.Progress{Values: map[string]string{engine.ProgressID: "op-uid"}}
+	var forcedIn []string
+	h.run(source, ips, func() error {
+		err := h.e.Rollback(context.Background(), target, rp, p)
+		if f := h.galeraOperator(); f != "" {
+			forcedIn = append(forcedIn, f)
+		}
+		return err
+	})
+
+	var c corev1.PersistentVolumeClaim
+	if err := h.client.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: pvcName("shop-0")}, &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Spec.DataSource == nil || c.Spec.DataSource.Name != "rp-shop-0" {
+		t.Errorf("shop-0: %+v", c.Spec.DataSource)
+	}
+	// The other nodes get empty volumes, made by the StatefulSet, and copy
+	// shop-0's data when they join.
+	for _, pod := range []string{"shop-1", "shop-2"} {
+		err := h.client.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: pvcName(pod)}, &c)
+		if !apierrors.IsNotFound(err) {
+			t.Errorf("%s: volume not replaced: %v %+v", pod, err, c.Spec.DataSource)
+		}
+	}
+	if len(forcedIn) == 0 || forcedIn[0] != "shop-0" {
+		t.Errorf("bootstrap forced in %v, want shop-0", forcedIn)
+	}
+	mdb := h.get(MariaDBGVK, source)
+	if f, found, _ := unstructured.NestedString(mdb.Object, "spec", "galera", "recovery", "forceClusterBootstrapInPod"); found {
+		t.Errorf("forced bootstrap left in %s", f)
+	}
+}
+
+func TestGaleraRecovered(t *testing.T) {
+	ready := []any{map[string]any{"type": "GaleraReady", "status": "True"}}
+	notReady := []any{map[string]any{"type": "GaleraReady", "status": "False"}}
+	for name, tc := range map[string]struct {
+		status map[string]any
+		want   bool
+	}{
+		"ready":                        {map[string]any{"conditions": ready}, true},
+		"not ready":                    {map[string]any{"conditions": notReady}, false},
+		"bootstrapping":                {map[string]any{"conditions": ready, "galeraRecovery": map[string]any{"bootstrap": map[string]any{"pod": "shop-0"}}}, false},
+		"ready, last recovery kept":    {map[string]any{"conditions": ready, "galeraRecovery": map[string]any{"podsRestarted": true}}, true},
+		"restarted, not yet ready":     {map[string]any{"conditions": notReady, "galeraRecovery": map[string]any{"podsRestarted": true}}, false},
+		"no condition reported at all": {map[string]any{}, false},
+	} {
+		mdb := &unstructured.Unstructured{Object: map[string]any{"status": tc.status}}
+		if got := galeraRecovered(mdb); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
 	}
 }

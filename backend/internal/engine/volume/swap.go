@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/solanicaio/plugin-branching/backend/api/v1alpha1"
 	"github.com/solanicaio/plugin-branching/backend/internal/engine"
 )
 
@@ -267,6 +268,81 @@ func (k *Kit) hasSnapshots(ctx context.Context, pv *corev1.PersistentVolume) (bo
 		}
 	}
 	return false, nil
+}
+
+// CollectAfterDeleting collects leftovers once the storage deleted a
+// snapshot that was deleted, such as a branch's: it may have kept volumes
+// that swaps replaced.
+func (k *Kit) CollectAfterDeleting(ctx context.Context, namespace, snapshot string) error {
+	if snapshot != "" {
+		n, err := k.CountContents(ctx, namespace, map[string]bool{snapshot: true})
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return engine.Pending(engine.ReasonInProgress, "deleting the contents of snapshot %s", snapshot)
+		}
+	}
+	return k.CollectLeftovers(ctx)
+}
+
+// CollectLeftovers deletes what swaps leave behind once nothing needs it:
+// the snapshots operations took, then the volumes the plugin retained.
+func (k *Kit) CollectLeftovers(ctx context.Context) error {
+	if err := k.collectOperationSnapshots(ctx); err != nil {
+		return err
+	}
+	return k.CollectRetainedVolumes(ctx)
+}
+
+// collectOperationSnapshots deletes the snapshots that finished operations
+// took, such as a promoted branch's, once no PVC made from them is left: a
+// later rollback or promote replaced it. Storage whose volumes made from a
+// snapshot depend on it, such as ZFS, deletes the snapshot once those
+// volumes are gone too.
+func (k *Kit) collectOperationSnapshots(ctx context.Context) error {
+	snaps := &unstructured.UnstructuredList{}
+	snaps.SetGroupVersionKind(SnapshotGVK.GroupVersion().WithKind("VolumeSnapshotList"))
+	if err := k.Reader.List(ctx, snaps, client.HasLabels{engine.OperationUIDLabel}); err != nil {
+		if IsNoMatch(err) {
+			return nil
+		}
+		return fmt.Errorf("list operation snapshots: %w", err)
+	}
+	if len(snaps.Items) == 0 {
+		return nil
+	}
+	var ops v1alpha1.OperationList
+	if err := k.Reader.List(ctx, &ops); err != nil {
+		return fmt.Errorf("list operations: %w", err)
+	}
+	running := map[string]bool{}
+	for _, op := range ops.Items {
+		if op.Status.Phase != v1alpha1.OperationSucceeded && op.Status.Phase != v1alpha1.OperationFailed {
+			running[string(op.UID)] = true
+		}
+	}
+	var pvcs corev1.PersistentVolumeClaimList
+	if err := k.Reader.List(ctx, &pvcs); err != nil {
+		return fmt.Errorf("list PVCs: %w", err)
+	}
+	inUse := map[client.ObjectKey]bool{}
+	for _, pvc := range pvcs.Items {
+		if from := pvc.Annotations[RestoredFromAnnotation]; from != "" {
+			inUse[client.ObjectKey{Namespace: pvc.Namespace, Name: from}] = true
+		}
+	}
+	for i := range snaps.Items {
+		snap := &snaps.Items[i]
+		if snap.GetDeletionTimestamp() != nil || running[snap.GetLabels()[engine.OperationUIDLabel]] ||
+			inUse[client.ObjectKey{Namespace: snap.GetNamespace(), Name: snap.GetName()}] {
+			continue
+		}
+		if err := k.Writer.Delete(ctx, snap); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("delete volume snapshot %q: %w", snap.GetName(), err)
+		}
+	}
+	return nil
 }
 
 // CollectRetainedVolumes lets the storage delete the volumes the plugin

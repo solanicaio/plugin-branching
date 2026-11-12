@@ -141,6 +141,41 @@ describe('CreateBranchDialog with the Snapshot method', () => {
     expect((screen.getByLabelText(Messages.methods.Snapshot) as HTMLInputElement).disabled).toBe(true);
     expect(screen.getByText('no snapshots here')).toBeTruthy();
   });
+
+  it('offers only instance branches when the instance has no Clone method, as MariaDB', () => {
+    const onSubmit = vi.fn();
+    render(
+      <CreateBranchDialog
+        instanceName="shop"
+        databases={[]}
+        methods={[
+          {
+            method: 'Snapshot',
+            supported: true,
+            details: { snapshotSource: 'shop-2', standby: 'false', galera: 'true', driver: 'zfs.csi.openebs.io', copyOnWrite: 'true' },
+          },
+        ]}
+        isSubmitting={false}
+        onSubmit={onSubmit}
+        onClose={vi.fn()}
+      />
+    );
+    expect(screen.queryByLabelText(Messages.methods.Snapshot)).toBeNull();
+    expect(screen.queryByLabelText(Messages.source)).toBeNull();
+    expect(screen.getByText(/Snapshots the node shop-2, after it has applied the cluster's writes/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(Messages.name), { target: { value: 'pr-1' } });
+    fireEvent.click(screen.getByRole('button', { name: Messages.create }));
+    expect(onSubmit).toHaveBeenCalledWith({ name: 'pr-1', method: 'Snapshot', instanceName: 'shop-pr-1' });
+  });
+});
+
+describe('snapshotDetails', () => {
+  it('says what the engine snapshots', () => {
+    const base = { snapshotSource: 'db-0', standby: 'false', driver: 'zfs.csi.openebs.io', copyOnWrite: 'true' };
+    expect(Messages.snapshotDetails({ ...base, checkpoint: 'true' })).toMatch(/^Snapshots the primary db-0 after a checkpoint\./);
+    expect(Messages.snapshotDetails(base)).toMatch(/^Snapshots the primary db-0\./);
+    expect(Messages.snapshotDetails({ ...base, galera: 'true' })).toMatch(/^Snapshots the node db-0, after/);
+  });
 });
 
 describe('defaultInstanceName', () => {
