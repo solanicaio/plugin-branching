@@ -32,6 +32,8 @@ export const Messages = {
         ? 'The storage clones it without copying: ready in seconds, sharing the data until it diverges.'
         : `The storage (${details.driver}) may copy the data: the branch takes as long as a copy.`,
     ].join(' '),
+  quotaCountsClones: (volumeSize?: string) =>
+    `ZFS stores the branch's data once, but counts it against this instance's volume${volumeSize ? ` (${volumeSize})` : ''} as if it were copied, on the primary and its standbys. When the volume is full, PostgreSQL stops on all of them. ZFS volumes are thin, so a larger storage size costs no disk: size it for the databases and all their branches.`,
   instanceName: 'Branch instance name',
   instanceNameHelp: 'Lowercase letters, digits and hyphens.',
   instanceNameInvalid: 'Use up to 50 lowercase letters, digits and hyphens, starting with a letter.',
@@ -127,7 +129,7 @@ export const Messages = {
   databaseInvalid: 'Use up to 63 lowercase letters, digits and underscores, starting with a letter or an underscore.',
   terminate: 'Disconnect the source’s clients while copying',
   terminateHelp:
-    'PostgreSQL copies a database only while nobody else is connected to it. Clients of the source are disconnected for the duration of the copy — usually well under a second — and reconnect. Without this, the branch waits until the source is idle.',
+    'PostgreSQL copies a database only while nobody else is connected to it. Clients of the source are disconnected for the duration of the copy (a fraction of a second when idle, seconds when busy) and reconnect. Without this, the branch waits until the source is idle.',
   deleteTitle: (name: string) => `Delete branch ${name}?`,
   deleteBody: (target: string) => `The ${target} and everything written to it are deleted. Its source isn't affected.`,
   connectHint: (database: string, owner?: string) =>

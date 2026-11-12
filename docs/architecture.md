@@ -256,6 +256,10 @@ practice they don't block branching.
 `STRATEGY FILE_COPY` forces a checkpoint before and after the copy, so the
 files on disk are consistent. On a server with many dirty buffers that first
 checkpoint is the slowest part of a branch, and it adds I/O to the instance.
+The plugin runs a `CHECKPOINT` before terminating the source's sessions, so
+the forced one has little left to write while they're kept out: under 2,300
+TPS of pgbench-like writes on ZFS, the clients' longest pause went from
+0.62–0.84 s to 0.37 s.
 
 ### Storage
 
@@ -268,6 +272,26 @@ proportional to the size, and taking the space.
 Most CSI drivers format volumes as ext4 unless the StorageClass asks for
 another file system (`csi.storage.k8s.io/fstype: xfs`). For instant
 branches, give PostgreSQL instances an XFS StorageClass.
+
+On **ZFS**, block cloning shares the blocks in the pool, but the volume's
+dataset is charged for every clone as for a copy, and ZFS LocalPV sets the
+volume's size as the dataset's `quota`. Measured on LKE (OpenEBS ZFS
+LocalPV, lz4, 10 GiB volume, a 1.5 GB pgbench database that is 277 MB on
+disk): each database branch added 277 MB to the volume's `used` and to
+`df` inside the pod, while the pool's free space changed by 2.5 MB per
+branch. Standbys replay the branches with clones too, so their volumes
+fill at the same rate. Filling the 10 GiB volume with 39 branches put both
+the primary and the standby in CrashLoopBackOff ("disk quota exceeded"); with
+PostgreSQL down, the plugin can't drop branches either. Raising the
+Instance's storage size to 20Gi (ZFS LocalPV expands online) brought both
+back in 53 s, with all branches Ready and the data intact.
+
+The plugin doesn't watch disk space; it reports `quotaCountsClones` and
+`volumeSize` in the Clone method's details for such storage, and the create
+dialog warns. ZFS volumes are thin-provisioned (`thinprovision: "yes"`), so
+the remedy is a storage size that covers the databases and all their
+branches; it costs no disk. On XFS, 180 branches of a 1.5 GB database took
+14 MB, and `df` counts them once.
 
 ### Replicas
 
@@ -480,14 +504,21 @@ sequenceDiagram
   participant C as plugin controller
   participant P as CloudNativePG
   participant K as Kubernetes / ZFS LocalPV
-  C->>P: annotate the Cluster cnpg.io/hibernation=on
-  P->>P: stop the instances (shutdown checkpoint), keep the PVCs
+  C->>P: smartShutdownTimeout=0 (kept in an annotation), then cnpg.io/hibernation=on
+  P->>P: stop the instances (fast shutdown, checkpoint), keep the PVCs
   C->>K: keep the old PV (Retain) if a snapshot of it is still needed
   C->>K: delete the PVC, create one with the same name, labels and annotations from the snapshot
-  C->>P: cnpg.io/hibernation=off
+  C->>P: cnpg.io/hibernation=off, smartShutdownTimeout put back
   P->>P: start the instances on the new volumes (same names: same endpoint, Secrets, roles)
 ```
 
+- **Fast shutdown.** CloudNativePG stops an instance with a smart shutdown,
+  which waits up to `smartShutdownTimeout` (180 s by default) for clients to
+  disconnect; pooled clients don't, and kept writing to data the swap
+  discards. The plugin sets it to 0 before hibernating (keeping the value in
+  the `plugin-branching.plugins.openeverest.io/smart-shutdown-timeout`
+  annotation) and puts it back on wake-up: a rollback with 16 connected
+  clients went from 3m23s to 23 s, the same ~20 s of downtime.
 - **Hibernation** is CloudNativePG's: the provider leaves the annotation
   alone (server-side apply). It is the one way to stop every instance
   while keeping the Cluster, its Services and Secrets. The Instance shows
@@ -681,7 +712,7 @@ endpoint takes `?namespace=&instance=`.
 
 | Action | Requires (Everest RBAC) |
 |---|---|
-| See the tab | `use` on the plugin |
+| See the tab | access to the plugin (`plugins`, `*`, `<cluster>/plugin-branching`) |
 | List branches | `read` on the instance |
 | Create and delete branches | `read-connection` on the instance: a branch copies the source's data, which whoever can read the instance's credentials can already do |
 | Create a Snapshot branch | also the right to create that Instance: the API dry-runs its creation through the Everest API as the caller, which also runs the provider's admission checks |
@@ -703,7 +734,8 @@ The plugin acts on the cluster it runs in, so requests for another
 | Situation | Result |
 |---|---|
 | Not PostgreSQL 18 | `Failed`, `UnsupportedVersion` |
-| Source missing, a system database, or owned by a superuser or operator role | `Failed`, `InvalidSource` |
+| Source missing: it may be made by something applied along with the branch, such as a branch of a branch or a restore point of one | `Pending`, `InvalidSource`, retried every 10 s |
+| Source a system database, or owned by a superuser or operator role | `Failed`, `InvalidSource` |
 | The branch's database name is taken | `Failed`, `DatabaseExists` |
 | Source in use with `sourceConnections: Fail`, or clients reconnect faster than the retries | `Pending`, `SourceBusy`, retried with backoff |
 | Cluster not ready, role not applied yet | `Pending`, retried |

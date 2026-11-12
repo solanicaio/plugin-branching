@@ -3,6 +3,7 @@ package cnpg
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -60,8 +61,32 @@ type hibernated struct {
 func (h *hibernated) Name() string      { return h.c.name }
 func (h *hibernated) Namespace() string { return h.c.namespace }
 
-func (h *hibernated) Stop(ctx context.Context) error  { return h.e.setHibernation(ctx, h.c, true) }
-func (h *hibernated) Start(ctx context.Context) error { return h.e.setHibernation(ctx, h.c, false) }
+// smartShutdownAnnotation keeps a cluster's smartShutdownTimeout while a swap
+// stops it ("" when it was unset).
+const smartShutdownAnnotation = "plugin-branching.plugins.openeverest.io/smart-shutdown-timeout"
+
+// Stop hibernates the cluster with a fast shutdown. A smart shutdown waits up
+// to smartShutdownTimeout (180 s by default) for clients to disconnect, and
+// pooled clients don't: they'd keep writing to data the swap discards. The
+// timeout is set to 0 first, and the hibernation requested once the instance
+// managers have seen it.
+func (h *hibernated) Stop(ctx context.Context) error {
+	lowered, err := h.e.lowerSmartShutdown(ctx, h.c)
+	if err != nil {
+		return err
+	}
+	if lowered {
+		return engine.Pending(engine.ReasonInProgress, "preparing a fast shutdown of %s", h.c.name)
+	}
+	return h.e.setHibernation(ctx, h.c, true)
+}
+
+func (h *hibernated) Start(ctx context.Context) error {
+	if err := h.e.setHibernation(ctx, h.c, false); err != nil {
+		return err
+	}
+	return h.e.restoreSmartShutdown(ctx, h.c)
+}
 
 func (h *hibernated) Pods(ctx context.Context) ([]string, error) { return h.e.instancePods(ctx, h.c) }
 
@@ -84,6 +109,59 @@ func (e *Engine) setHibernation(ctx context.Context, c cluster, on bool) error {
 		return fmt.Errorf("set hibernation of %s: %w", c.name, err)
 	}
 	return nil
+}
+
+// lowerSmartShutdown sets the cluster's smartShutdownTimeout to 0, keeping its
+// value in an annotation. It reports whether it changed it now.
+func (e *Engine) lowerSmartShutdown(ctx context.Context, c cluster) (bool, error) {
+	obj, err := e.kit().Object(ctx, ClusterGVK, c.namespace, c.name)
+	if err != nil || obj == nil {
+		return false, err
+	}
+	if _, kept := obj.GetAnnotations()[smartShutdownAnnotation]; kept {
+		return false, nil
+	}
+	current := ""
+	if v, found, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "smartShutdownTimeout"); found && v != nil {
+		current = fmt.Sprint(v)
+	}
+	if current == "0" {
+		return false, nil
+	}
+	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}},"spec":{"smartShutdownTimeout":0}}`, smartShutdownAnnotation, current)
+	if err := e.patchCluster(ctx, c, patch); err != nil {
+		return false, fmt.Errorf("lower the smart shutdown timeout of %s: %w", c.name, err)
+	}
+	return true, nil
+}
+
+// restoreSmartShutdown puts back the smartShutdownTimeout a swap lowered.
+func (e *Engine) restoreSmartShutdown(ctx context.Context, c cluster) error {
+	obj, err := e.kit().Object(ctx, ClusterGVK, c.namespace, c.name)
+	if err != nil || obj == nil {
+		return err
+	}
+	kept, found := obj.GetAnnotations()[smartShutdownAnnotation]
+	if !found {
+		return nil
+	}
+	value := "null"
+	if _, err := strconv.Atoi(kept); err == nil {
+		value = kept
+	}
+	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:null}},"spec":{"smartShutdownTimeout":%s}}`, smartShutdownAnnotation, value)
+	if err := e.patchCluster(ctx, c, patch); err != nil {
+		return fmt.Errorf("restore the smart shutdown timeout of %s: %w", c.name, err)
+	}
+	return nil
+}
+
+func (e *Engine) patchCluster(ctx context.Context, c cluster, patch string) error {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(ClusterGVK)
+	obj.SetNamespace(c.namespace)
+	obj.SetName(c.name)
+	return e.writer.Patch(ctx, obj, client.RawPatch("application/merge-patch+json", []byte(patch)))
 }
 
 // instancePods returns the cluster's instance pods that still exist.

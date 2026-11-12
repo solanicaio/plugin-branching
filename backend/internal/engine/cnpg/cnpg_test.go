@@ -4,18 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/solanicaio/plugin-branching/backend/api/v1alpha1"
@@ -46,7 +50,9 @@ type fakeSession struct {
 	lsn         string
 	replayed    string
 	checkpoints int
-	renames     []string
+	// checkpointsAtTerminate is checkpoints when sessions were last terminated.
+	checkpointsAtTerminate int
+	renames                []string
 }
 
 func newFakeSession() *fakeSession {
@@ -95,6 +101,7 @@ func (f *fakeSession) canActAs(_ context.Context, role string) (bool, error) {
 func (f *fakeSession) otherSessions(context.Context, string) (int, error) { return f.sessions, nil }
 
 func (f *fakeSession) terminateOtherSessions(context.Context, string) (int, error) {
+	f.checkpointsAtTerminate = f.checkpoints
 	n := f.sessions
 	f.terminated += n
 	f.sessions = 0
@@ -301,6 +308,10 @@ func TestCreateClonesAndTerminatesSourceSessions(t *testing.T) {
 	if res.TerminatedConnections != 2 || res.Duration != 100*time.Millisecond {
 		t.Errorf("terminated %d duration %s", res.TerminatedConnections, res.Duration)
 	}
+	// Flushed before the source's sessions were kept out.
+	if h.session.checkpointsAtTerminate != 1 {
+		t.Errorf("%d checkpoints before terminating sessions, want 1", h.session.checkpointsAtTerminate)
+	}
 	if res.ReplicasCopyOnWrite != nil {
 		t.Error("no replicas, yet ReplicasCopyOnWrite is set")
 	}
@@ -430,10 +441,6 @@ func TestCreateRejects(t *testing.T) {
 			mutate: func(s *fakeSession, _ *v1alpha1.Branch) { s.info = serverInfo{versionNum: 170005, version: "17.5"} },
 			reason: engine.ReasonUnsupportedVersion,
 		},
-		"missing source": {
-			mutate: func(_ *fakeSession, b *v1alpha1.Branch) { b.Spec.Source.Database = "nope" },
-			reason: engine.ReasonInvalidSource,
-		},
 		"system source": {
 			mutate: func(_ *fakeSession, b *v1alpha1.Branch) { b.Spec.Source.Database = "postgres" },
 			reason: engine.ReasonInvalidSource,
@@ -475,6 +482,20 @@ func TestCreateRejects(t *testing.T) {
 				t.Error("changed the database")
 			}
 		})
+	}
+}
+
+// A source that doesn't exist yet is waited for: GitOps applies a branch of
+// a branch, or a restore point of one, along with what makes the source.
+func TestCreateWaitsForAMissingSource(t *testing.T) {
+	h := readyHarness(t, 1)
+	b := newBranch("")
+	b.Spec.Source.Database = "app_feature_y"
+	_, err := h.engine.Create(context.Background(), target, b, engine.Hooks{})
+	wantPending(t, err, engine.ReasonInvalidSource)
+	h.session.dbs = append(h.session.dbs, dbInfo{oid: 17000, name: "app_feature_y", owner: "app"})
+	if _, err := h.engine.Create(context.Background(), target, b, engine.Hooks{}); err != nil {
+		t.Fatalf("once the source exists: %v", err)
 	}
 }
 
@@ -652,5 +673,39 @@ func TestInfo(t *testing.T) {
 	}
 	if byName["postgres"].Branchable || !byName["app"].Branchable || !byName["app_feature_x"].Branch {
 		t.Errorf("databases %+v", info.Databases)
+	}
+}
+
+func TestInfoWarnsThatZFSCountsBranchesAgainstTheVolume(t *testing.T) {
+	app := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: instance + "-app"},
+		Data:       map[string][]byte{"username": []byte("app"), "password": []byte("pw")},
+	}
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: instance + "-1"},
+		Spec:       corev1.PersistentVolumeClaimSpec{StorageClassName: ptr.To(zfsClass)},
+		Status:     corev1.PersistentVolumeClaimStatus{Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")}},
+	}
+	sc := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: zfsClass}, Provisioner: zfsDriver}
+	h := newHarness(t, snapshotCluster(false), app, pvc, sc)
+	info, err := h.engine.Info(context.Background(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"driver": zfsDriver, "quotaCountsClones": "true", "volumeSize": "10Gi"}
+	if got := info.Methods[0].Details; !maps.Equal(got, want) {
+		t.Errorf("details %v, want %v", got, want)
+	}
+
+	sc.Provisioner = "linodebs.csi.linode.com"
+	if err := h.client.Update(context.Background(), sc); err != nil {
+		t.Fatal(err)
+	}
+	info, err = h.engine.Info(context.Background(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Methods[0].Details["quotaCountsClones"] != "" {
+		t.Errorf("warns for %s: %v", sc.Provisioner, info.Methods[0].Details)
 	}
 }

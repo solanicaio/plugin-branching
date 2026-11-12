@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"k8s.io/client-go/rest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -384,5 +385,19 @@ func TestDefaultInstanceName(t *testing.T) {
 	long := defaultInstanceName("orders", strings.Repeat("a", 60))
 	if len(long) > maxInstanceNameLength || !instanceNamePattern.MatchString(long) {
 		t.Errorf("got %q", long)
+	}
+}
+
+func TestRateLimits(t *testing.T) {
+	cfg := &rest.Config{}
+	setRateLimits(cfg)
+	if cfg.QPS != defaultQPS || cfg.Burst != defaultBurst {
+		t.Errorf("defaults: %v/%d", cfg.QPS, cfg.Burst)
+	}
+	t.Setenv("KUBE_API_QPS", "200")
+	t.Setenv("KUBE_API_BURST", "400")
+	setRateLimits(cfg)
+	if cfg.QPS != 200 || cfg.Burst != 400 {
+		t.Errorf("from env: %v/%d", cfg.QPS, cfg.Burst)
 	}
 }

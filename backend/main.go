@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -83,6 +84,25 @@ func kubeConfig() (*rest.Config, error) {
 	return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
 }
 
+// Client rate limits. Engines read through the API reader, not the cache, so
+// a branch takes about ten requests; client-go's defaults (20 QPS, burst 30)
+// made a burst of branches wait on the client rather than on PostgreSQL.
+const (
+	defaultQPS   = 50
+	defaultBurst = 100
+)
+
+// setRateLimits applies KUBE_API_QPS and KUBE_API_BURST, or the defaults.
+func setRateLimits(cfg *rest.Config) {
+	cfg.QPS, cfg.Burst = defaultQPS, defaultBurst
+	if v, err := strconv.ParseFloat(os.Getenv("KUBE_API_QPS"), 32); err == nil && v > 0 {
+		cfg.QPS = float32(v)
+	}
+	if v, err := strconv.Atoi(os.Getenv("KUBE_API_BURST")); err == nil && v > 0 {
+		cfg.Burst = v
+	}
+}
+
 func newMux(s *server) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /main.js", handleBundle)
@@ -143,6 +163,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("kubernetes config: %v", err)
 	}
+	setRateLimits(cfg)
 	mgr, err := newManager(cfg)
 	if err != nil {
 		log.Fatalf("controller manager: %v", err)

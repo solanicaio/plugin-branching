@@ -100,6 +100,15 @@ See [examples/branch.yaml](examples/branch.yaml) and
   Most CSI drivers format volumes as ext4 unless the StorageClass sets
   `csi.storage.k8s.io/fstype: xfs`; on ext4 a branch is a full copy, made by
   the kernel.
+- On ZFS, a `Clone` branch takes no space in the pool, but it counts in full
+  against the instance's volume size, the ZFS quota: a 1.5 GB database
+  (277 MB with lz4) adds 277 MB to the volume's usage per branch, on the
+  primary and on each standby. When the volume is full PostgreSQL stops on
+  all of them, though the pool has room, and branches can't be deleted until
+  it runs again. ZFS volumes are thin-provisioned, so size them for the
+  databases and all their branches: a larger size costs no disk. The create
+  dialog warns about it. To recover, raise the instance's storage size; the
+  pods start again within a minute. XFS and Btrfs count shared blocks once.
 - Standbys replay a branch with their own `file_copy_method`. Set it in the
   instance's PostgreSQL parameters so they clone too, otherwise they copy
   every branch in full; the tab and the `ReplicasCopyOnWrite` condition
@@ -172,8 +181,10 @@ Measured on LKE with ZFS LocalPV (a 2-node `orders` instance, 3 GB):
 Things to know:
 
 - Snapshot operations restart the instance (CloudNativePG hibernation):
-  its clients are disconnected for the duration. Clone operations
-  disconnect the database's sessions only.
+  its clients are disconnected for the duration. The plugin hibernates with
+  a fast shutdown (`smartShutdownTimeout` is set to 0 for the swap, then put
+  back), so it doesn't wait up to 3 minutes for pooled clients to
+  disconnect. Clone operations disconnect the database's sessions only.
 - A rollback needs the instance's primary to be the one the restore point
   was taken on: switch over first otherwise. Instances added since are
   rebuilt from the primary.
@@ -235,10 +246,10 @@ rollback took 2m12s and a promote 2m45s.
 
 | Action (UI/API) | Requires (Everest RBAC) |
 |---|---|
-| See the Branches tab | `use` on the plugin (`plugins`, `<cluster>/plugin-branching`) |
+| See the Branches tab | access to the plugin: `p, <role>, plugins, *, <cluster>/plugin-branching` (OpenEverest's proxy also accepts `use` on `plugin/plugin-branching`, which its policy validator rejects as of 2026-11) |
 | List branches | `read` on the instance |
 | Create and delete branches | `read-connection` on the instance |
-| Create a Snapshot branch | also the right to create its Instance (checked with a dry run as the caller) |
+| Create a Snapshot branch | also the right to create its Instance, which in OpenEverest is `create` on instances and `read` on the provider (checked with a dry run as the caller) |
 | Delete a Snapshot branch | also the right to delete its Instance (the plugin deletes it through the Everest API as the caller) |
 | Reset a branch, create a restore point | `read-connection` on the instance; resetting a Snapshot branch also the right to update its Instance |
 | Promote a branch, roll back, delete a restore point | also the right to update the instance (checked with a dry run as the caller): its data is replaced, or the copy of its data from before is |

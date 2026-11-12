@@ -348,3 +348,54 @@ func TestCollectRetainedVolumes(t *testing.T) {
 		}
 	}
 }
+
+// Swaps stop the cluster with a fast shutdown: a smart one waits for pooled
+// clients, up to smartShutdownTimeout. The setting is put back on start.
+func TestSwapsStopWithAFastShutdown(t *testing.T) {
+	for name, before := range map[string]any{"set": int64(180), "unset": nil} {
+		t.Run(name, func(t *testing.T) {
+			obj := namedCluster(instance, "orders-1")
+			if before != nil {
+				_ = unstructured.SetNestedField(obj.Object, before, "spec", "smartShutdownTimeout")
+			}
+			h := newSnapshotHarness(t, obj)
+			w := &hibernated{e: h.engine.Engine, c: cluster{namespace: ns, name: instance}}
+			ctx := context.Background()
+			get := func() *unstructured.Unstructured {
+				o, err := h.engine.kit().Object(ctx, ClusterGVK, ns, instance)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return o
+			}
+
+			// First the shutdown is made fast, then the cluster hibernates.
+			if _, ok := engine.IsPending(w.Stop(ctx)); !ok {
+				t.Fatal("hibernated before lowering the smart shutdown timeout")
+			}
+			if v, _, _ := unstructured.NestedInt64(get().Object, "spec", "smartShutdownTimeout"); v != 0 || get().GetAnnotations()[hibernationAnnotation] == "on" {
+				t.Fatalf("timeout %d, annotations %v", v, get().GetAnnotations())
+			}
+			if err := w.Stop(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if get().GetAnnotations()[hibernationAnnotation] != "on" {
+				t.Fatal("not hibernated")
+			}
+
+			if err := w.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got, found, _ := unstructured.NestedFieldNoCopy(get().Object, "spec", "smartShutdownTimeout")
+			if before == nil && found {
+				t.Errorf("timeout %v left, want it unset", got)
+			}
+			if before != nil && got != before {
+				t.Errorf("timeout %v, want %v", got, before)
+			}
+			if _, kept := get().GetAnnotations()[smartShutdownAnnotation]; kept {
+				t.Error("annotation left")
+			}
+		})
+	}
+}
