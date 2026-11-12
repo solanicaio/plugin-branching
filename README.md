@@ -27,6 +27,7 @@ measurements and the trade-offs.
 |---|---|
 | `provider-cloudnative-pg` | `Clone` (PostgreSQL 18+, CloudNativePG 1.30+); `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`) |
 | `provider-mariadb` (`mariadb`) | `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`); MariaDB has no in-instance database copy, so no `Clone`. See [MariaDB](#mariadb) |
+| `provider-mssql` (`mssql`) | `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`, an mssql-operator with `spec.bootstrap`); reset, restore points and rollback on standalone instances; no promote yet. See [SQL Server](#sql-server) |
 
 ## Branch
 
@@ -241,6 +242,44 @@ branch 67–72 s (including the root password rotation), reset 55–60 s,
 restore point 6 s, rollback 50–80 s, promote about 80 s. On a local k3d
 cluster with the CSI hostpath driver (small data), a 3-node Galera
 rollback took 2m12s and a promote 2m45s.
+
+## SQL Server
+
+The `Snapshot` method works for `provider-mssql` instances, standalone or
+Availability Groups, with these differences:
+
+- A branch of an Availability Group is snapshotted from a synchronized
+  secondary once it has hardened the primary's log as of the request (the
+  databases' `last_hardened_lsn`, recorded in the Branch's `targetLSN`), or
+  from the primary when no secondary qualifies; a standalone instance after
+  a `CHECKPOINT`. The branch is a standalone instance in the Developer
+  edition, free for development and testing, whatever the source's.
+- The copied `master` database describes the source: its Availability
+  Groups, endpoints and certificates, backup credentials, Agent jobs and
+  server name. The mssql-operator starts the branch fenced (no network but
+  the operator's, no DNS) and cleans it up before it serves: started as is,
+  a copy of an Availability Group secondary rejoins the source's group and
+  disrupts it. It does so again after every reset or rollback of a branch.
+  Agent jobs are disabled on branches.
+- The SA password is in the data. The plugin records it with every
+  snapshot and gives it to the instance the snapshot's volume goes to; the
+  operator logs in with it and switches SA to the instance's own password,
+  so branches never share their source's.
+- To replace volumes the plugin pauses the instance with the operator's
+  `spec.paused` (a checkpoint, then the pods stop).
+- Reset works for every branch; restore points and rollback for standalone
+  instances, sources and branches. Restore points and rollback of
+  Availability Groups, and promote, aren't supported yet: a promoted branch
+  would bring its cleaned-up copy (another server name, disabled jobs, no
+  backup credentials) into the source. The plugin refuses them before
+  taking any snapshot.
+- Separate data and log volumes can't be branched: their snapshots aren't
+  taken at the same instant.
+
+Measured on LKE with ZFS LocalPV, with the sources under write load
+(2 million rows, SQL Server 2025): a branch of a standalone instance Ready in
+36–39 s, of an Availability Group's secondary 37 s with no disconnection in
+the source's group, a restore point 3 s, a rollback 24 s and a reset 29 s.
 
 ## Permissions
 

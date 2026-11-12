@@ -94,8 +94,8 @@ type Engine interface {
 Errors are either `*engine.PendingError` (retried: the cluster isn't ready,
 the role isn't applied yet, the source is busy) or `*engine.FailedError`
 (the branch can't be made as declared). Engines are keyed by provider and
-method: `provider-cloudnative-pg` × `Clone` and `Snapshot`, and
-`provider-mariadb` × `Snapshot`. `Clone` can be implemented for other
+method: `provider-cloudnative-pg` × `Clone` and `Snapshot`,
+`provider-mariadb` × `Snapshot` and `provider-mssql` × `Snapshot`. `Clone` can be implemented for other
 PostgreSQL providers (Percona PostgreSQL) the same way, and
 `Snapshot`/`Backup` by creating an `Instance`.
 
@@ -695,6 +695,65 @@ recover (see **Galera** above). With the forced bootstrap, on k3d with the
 CSI hostpath driver: rollback 2m12s, promote 2m45s, undoing the promotion
 2m54s, for a 3-node cluster with little data.
 
+## SQL Server instance branches
+
+`provider-mssql` × `Snapshot`
+([backend/internal/engine/mssql](../backend/internal/engine/mssql)), on the
+provider's `bootstrap.volumeSnapshot.name` parameter, which renders the
+mssql-operator's `spec.bootstrap.volumeSnapshot` and requires the snapshot to
+be annotated `provider-mssql.openeverest.io/bootstrap-instance`.
+
+- **What to snapshot.** An Availability Group: a SYNCHRONIZED, connected
+  secondary, once the `last_hardened_lsn` of each of its databases reaches
+  the primary's as of the request (recorded in the Branch's `targetLSN` as
+  `db=lsn,…`); SQL Server redoes the hardened log when the copy starts. A
+  standalone instance, or a group without such a secondary: the instance,
+  after a `CHECKPOINT` of every database to keep that redo short. The
+  snapshot is crash-consistent; no freeze, as long as data and log are on
+  one volume (instances with separate volumes are refused).
+- **The copied `master`.** It holds the source's Availability Groups,
+  endpoints and certificates, the operator's S3 backup credentials, Agent
+  jobs and server name. Measured on LKE: a copy of an AG secondary started
+  as is rejoined the source's group as that replica, and the production
+  primary's session to its real secondary dropped every 10–20 s. The
+  mssql-operator therefore starts every copy fenced (a NetworkPolicy
+  denying egress and all ingress but its own, no DNS, HADR on, Agent off),
+  force-promotes and drops the copy's groups locally, drops endpoints, the
+  AG certificate and the S3 credentials, disables Agent jobs, renames the
+  server to its pod name, then restarts it unfenced. The Instance is
+  `Provisioning` until then, so the plugin's wait for `Ready` covers it. It
+  does the same after every swap of a branch's volume.
+- **SA password.** It travels with the data. The plugin records the
+  operator's `<instance>-sa-applied` password with each snapshot
+  (`<snapshot>-sa`, a Secret the VolumeSnapshot owns), gives it to a
+  branch as provider-mssql's `everest-secrets-<branch>-bootstrap`, and, for
+  a swap, sets it in `<instance>-sa-applied` while the instance is paused.
+  The operator logs in with it and switches SA to the instance's own.
+- **The branch** is a standalone Instance in the Developer edition with the
+  source's version, image, configuration and storage; AG settings and
+  backups are left out.
+- **Stopping** uses the operator's `spec.paused`: it checkpoints, stops the
+  pods and keeps everything else. Ready means the operator reports `Ready`
+  with no pause and no clean-up in progress.
+- **Not yet:** restore points and rollback of Availability Groups (their
+  replicas' volumes would have to be swapped together), and promote: the
+  branch's data was cleaned up as a copy (another server name, disabled
+  jobs, no backup credentials), which the source must not inherit. The
+  engine implements `engine.PromoteChecker`, so the controller refuses a
+  promotion before taking the restore point that would come first.
+
+Measured on LKE (ZFS LocalPV, mssql-operator with bootstrap, SQL Server
+2025), sources with 2 million rows under write load:
+
+| | Took |
+|---|---|
+| Branch of a standalone instance | 36–39 s |
+| Branch of an AG secondary | 37 s; no disconnection in the source's group |
+| Restore point | 3 s |
+| Rollback | 24 s |
+| Reset | 29 s |
+| Delete a branch | 9–14 s |
+
 ## API
 
 Served under `/v1/clusters/{cluster}/plugins/plugin-branching`. Every
@@ -764,3 +823,7 @@ The plugin acts on the cluster it runs in, so requests for another
    has backup storage.
 9. Swaps through `Instance.spec.suspend` (openeverest/openeverest#3591)
    once providers implement it, instead of operator-specific stops.
+10. `Snapshot` for provider-mssql (done), with reset, and restore points
+    and rollback of standalone instances. Next: promote, once the operator
+    can hand a cleaned-up copy back to its source (server name, jobs,
+    credentials), and restore points of Availability Groups.

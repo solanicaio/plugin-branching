@@ -31,6 +31,7 @@ import (
 	"github.com/solanicaio/plugin-branching/backend/internal/engine"
 	"github.com/solanicaio/plugin-branching/backend/internal/engine/cnpg"
 	"github.com/solanicaio/plugin-branching/backend/internal/engine/mariadb"
+	"github.com/solanicaio/plugin-branching/backend/internal/engine/mssql"
 )
 
 // dist/main.js is copied from the frontend build during the Docker build.
@@ -172,6 +173,7 @@ func main() {
 		{Provider: cnpg.ProviderName, Method: v1alpha1.MethodClone}:       cnpg.New(mgr.GetAPIReader(), mgr.GetClient()),
 		{Provider: cnpg.ProviderName, Method: v1alpha1.MethodSnapshot}:    cnpg.NewSnapshot(mgr.GetAPIReader(), mgr.GetClient()),
 		{Provider: mariadb.ProviderName, Method: v1alpha1.MethodSnapshot}: mariadb.NewSnapshot(mgr.GetAPIReader(), mgr.GetClient()),
+		{Provider: mssql.ProviderName, Method: v1alpha1.MethodSnapshot}:   mssql.NewSnapshot(mgr.GetAPIReader(), mgr.GetClient()),
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

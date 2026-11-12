@@ -84,6 +84,13 @@ rules:
   - apiGroups: ["apps"]
     resources: ["statefulsets"]
     verbs: ["patch"]
+  # mssql-operator: the plugin reads an instance's or Availability Group's
+  # state and replicas, and stops it with spec.paused to replace its PVC.
+  # The SA password travels with the data: the plugin records it with each
+  # snapshot and sets it in the operator's <instance>-sa-applied Secret.
+  - apiGroups: ["mssql.solanica.io"]
+    resources: ["mssqlinstances", "mssqlavailabilitygroups"]
+    verbs: ["get", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
