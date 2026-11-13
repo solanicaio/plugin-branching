@@ -81,3 +81,11 @@ type Operations interface {
 	// Rollback brings the instance, or database, back to the restore point.
 	Rollback(ctx context.Context, target Target, rp *v1alpha1.RestorePoint, p *Progress) error
 }
+
+// PromoteChecker is implemented by engines that can't promote every branch.
+// The controller asks before it takes the restore point that comes first, so
+// a promotion that can't happen leaves nothing behind.
+type PromoteChecker interface {
+	// CanPromote returns a FailedError when the branch can't be promoted.
+	CanPromote(ctx context.Context, target Target, branch *v1alpha1.Branch) error
+}

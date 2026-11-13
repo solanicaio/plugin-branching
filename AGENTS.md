@@ -18,6 +18,7 @@ changing behavior, and update both when behavior changes.
 | `provider-cloudnative-pg` | `Clone` (default) | a new database in the same instance: `CREATE DATABASE … TEMPLATE … STRATEGY FILE_COPY` with `file_copy_method = clone` (PostgreSQL 18+) | `backend/internal/engine/cnpg` (`cnpg.go`, `clone_ops.go`, `role.go`, `session.go`) |
 | `provider-cloudnative-pg` | `Snapshot` | a new 1-node Instance bootstrapped from a VolumeSnapshot of a caught-up standby (or the primary) | `cnpg/snapshot.go`, `snapshot_ops.go`, `volumes.go` |
 | `mariadb` (provider-mariadb) | `Snapshot` | same as above; replica picked via `MASTER_GTID_WAIT`, Galera via `wsrep_sync_wait` | `backend/internal/engine/mariadb` |
+| `mssql` (provider-mssql) | `Snapshot` | same as above; AG secondary picked once its `last_hardened_lsn` reaches the primary's; the mssql-operator fences and cleans up the copy. No promote, no AG restore points yet | `backend/internal/engine/mssql` |
 | — | `Backup` | planned: new Instance from `spec.dataSource` | — |
 
 - `engine.Engine` (create/observe/delete/info) and `engine.Operations`
@@ -28,13 +29,15 @@ changing behavior, and update both when behavior changes.
   VolumeSnapshots, and `SwapVolumes`, which stops the workload, replaces PVCs
   with ones made from snapshots, retains PVs that snapshots still need, then
   restarts. An engine only implements `volume.Workload`: CloudNativePG uses
-  `cnpg.io/hibernation`, while MariaDB uses `spec.suspend` and scales the
-  StatefulSet to 0.
+  `cnpg.io/hibernation`, MariaDB uses `spec.suspend` and scales the
+  StatefulSet to 0, and SQL Server uses the mssql-operator's `spec.paused`.
+- Engines that can't promote implement `engine.PromoteChecker`: the
+  controller asks before taking the restore point that comes first.
 - When adding a provider, keep three lists in sync: the engine map in
   `backend/main.go`, `SUPPORTED_PROVIDERS` in `src/main.tsx`, and
   `plugin.extensionPoints[].providers` in
-  `charts/plugin-branching/values.yaml` (all list `provider-cloudnative-pg`
-  and `mariadb`).
+  `charts/plugin-branching/values.yaml` (all list `provider-cloudnative-pg`,
+  `mariadb` and `mssql`).
 - Galera rollback and promote swap one node's volume and give the others
   empty ones, with `forceClusterBootstrapInPod` set while stopped and
   cleared once `GaleraReady` (see `docs/architecture.md`, MariaDB): swapping
@@ -113,8 +116,9 @@ make dev-deploy       # remote cluster (current kubeconfig context), image via d
   reconcilers' `Reader` is the manager's API reader. A stale cached read
   once re-ran a finished promotion.
 - **Snapshots for bootstrap are annotated** for their target only:
-  `provider-cloudnative-pg.openeverest.io/bootstrap-instance` or
-  `provider-mariadb.openeverest.io/bootstrap-instance`. Providers refuse
+  `provider-cloudnative-pg.openeverest.io/bootstrap-instance`,
+  `provider-mariadb.openeverest.io/bootstrap-instance` or
+  `provider-mssql.openeverest.io/bootstrap-instance`. Providers refuse
   unannotated ones, so Everest API users can't bootstrap from arbitrary
   snapshots. Snapshot name: `<instanceName>-<ShortHash(Branch UID)>`.
 - **Least privilege in PostgreSQL.** The plugin uses the `oe_branching`
@@ -161,6 +165,11 @@ The Snapshot method and swaps need provider and core changes. As of
 provider-mariadb's `bootstrap.volumeSnapshot.name` (`bootstrapFrom.volumeSnapshotRef`,
 root password rotation for branches) is merged in `main`
 (openeverest/provider-mariadb#139), not yet released (latest v0.2.2).
+
+SQL Server is released: mssql-operator v0.1.17 (`MSSQLInstance.spec.bootstrap.volumeSnapshot`,
+fenced clean-up of copied data, also after a swap) and provider-mssql v0.1.17
+(engine param `bootstrap.volumeSnapshot.name` → the operator's `spec.bootstrap`,
+gated by the bootstrap-instance annotation; bundles the operator).
 
 Related upstream asks: openeverest/openeverest#3509 (VolumeSnapshotClass as
 backup storage, for restore points as backups) and

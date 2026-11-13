@@ -28,6 +28,7 @@ plugin:
       providers:
         - provider-cloudnative-pg
         - mariadb
+        - mssql
 
 # Everest's name for the cluster the plugin runs in. The plugin branches only
 # that cluster's instances.

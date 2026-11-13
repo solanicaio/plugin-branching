@@ -189,6 +189,28 @@ func TestPromoteTakesARestorePointFirst(t *testing.T) {
 	}
 }
 
+// refusingOps can't promote.
+type refusingOps struct{ *fakeOps }
+
+func (r refusingOps) CanPromote(context.Context, engine.Target, *v1alpha1.Branch) error {
+	return engine.Failed(engine.ReasonUnsupported, "can't promote")
+}
+
+func TestPromoteRefusedBeforeTheRestorePoint(t *testing.T) {
+	h := newOpHarness(t, instanceObj(provider), readyBranch(), operation("promote", v1alpha1.OperationPromote, time.Now()))
+	h.r = NewOperationReconciler(h.client, h.client, map[engine.Key]engine.Engine{{Provider: provider, Method: v1alpha1.MethodClone}: refusingOps{h.ops}})
+
+	h.reconcile(t, "promote")
+	op := h.op(t, "promote")
+	if op.Status.Phase != v1alpha1.OperationFailed || op.Status.RestorePoint != "" || h.ops.promotes != 0 {
+		t.Fatalf("promote: %s %q, restore point %q", op.Status.Phase, op.Status.Message, op.Status.RestorePoint)
+	}
+	var rps v1alpha1.RestorePointList
+	if err := h.client.List(context.Background(), &rps); err != nil || len(rps.Items) != 0 {
+		t.Errorf("restore points taken for a refused promotion: %d (%v)", len(rps.Items), err)
+	}
+}
+
 func TestRollbackWaitsForTheRestorePoint(t *testing.T) {
 	rp := &v1alpha1.RestorePoint{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "rp1"},
