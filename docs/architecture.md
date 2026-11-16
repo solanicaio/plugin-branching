@@ -95,7 +95,8 @@ Errors are either `*engine.PendingError` (retried: the cluster isn't ready,
 the role isn't applied yet, the source is busy) or `*engine.FailedError`
 (the branch can't be made as declared). Engines are keyed by provider and
 method: `provider-cloudnative-pg` × `Clone` and `Snapshot`,
-`provider-mariadb` × `Snapshot` and `provider-mssql` × `Snapshot`. `Clone` can be implemented for other
+`provider-mariadb` × `Snapshot`, `provider-mssql` × `Snapshot` and
+`percona-xtradb-cluster` × `Snapshot`. `Clone` can be implemented for other
 PostgreSQL providers (Percona PostgreSQL) the same way, and
 `Snapshot`/`Backup` by creating an `Instance`.
 
@@ -754,6 +755,54 @@ Measured on LKE (ZFS LocalPV, mssql-operator with bootstrap, SQL Server
 | Reset | 29 s |
 | Delete a branch | 9–14 s |
 
+## Percona XtraDB Cluster instance branches
+
+`percona-xtradb-cluster` × `Snapshot`
+([backend/internal/engine/pxc](../backend/internal/engine/pxc)), on the
+provider's `bootstrap.volumeSnapshot.name` engine parameter, which requires
+the snapshot to be annotated
+`provider-percona-xtradb-cluster.openeverest.io/bootstrap-instance`. Branch
+create, delete and reset only, for now.
+
+- **Source node.** A Synced node (`wsrep_local_state_comment`), ready,
+  highest ordinal first (HAProxy writes to `-pxc-0`), recorded in the
+  Branch's `snapshotSource`. Before snapshotting, a read with
+  `wsrep_sync_wait = 1` on that node waits until it has applied every
+  write the cluster committed before. The snapshot is crash-consistent.
+- **The branch** is a one-node cluster (engine replicas 1, proxy replicas 1
+  of the source's type), with the source's version, topology, engine
+  configuration, resources and storage, and its TLS mode; no backups,
+  monitoring or data source. It's its own Galera cluster: its peers come
+  from its own Service.
+- **Recovery.** The snapshot's grastate has `seqno: -1` and
+  `safe_to_bootstrap: 0`, so the node waits for a full-cluster-crash
+  recovery, which the operator does on its own (`spec.pxc.autoRecovery`)
+  once every node waits. That's why branches and resets are one-node. The
+  operator records its last recovery in `status.recovery` and refuses one
+  whose position went back or whose cluster UUID differs: a reset clears it
+  (status subresource) while the cluster is paused, before resuming.
+  A node stuck before the recovery point is left pending, not handled yet.
+- **Passwords.** The system users' passwords are in the data. Before a
+  snapshot is created, the plugin copies the operator's `internal-<source>`
+  Secret to `<snapshot>-users` (labelled with the branch, owned by the
+  snapshot). Before creating the branch Instance, it creates
+  `internal-<branch>` from it, unless it exists (the provider copies
+  `internal-<source>` too, if it's first; the plugin's is preferred, the
+  source's passwords may have changed since). It never creates
+  `everest-secrets-<branch>`: the operator generates it, logs in with the
+  internal passwords, changes them to the generated ones and rolls the
+  pods. A branch, and a reset, are done once `internal-<branch>` matches
+  `everest-secrets-<branch>`.
+- **Reset** pauses the cluster with `spec.pause` (the provider applies the
+  PXC CR with server-side apply and never sets it), swaps the data PVC of
+  `-pxc-0` for one made from a new snapshot, sets `internal-<branch>` to that
+  snapshot's passwords, clears `status.recovery` and resumes. The Instance
+  isn't changed: its bootstrap parameter is immutable.
+- **Not yet**: restore points, rollback and promote fail with
+  `Unsupported` before anything is taken (`engine.PromoteChecker` for
+  promote). The branch keeps the source's `server_uuid` and Galera state
+  UUID.
+
 ## API
 
 Served under `/v1/clusters/{cluster}/plugins/plugin-branching`. Every
@@ -827,3 +876,6 @@ The plugin acts on the cluster it runs in, so requests for another
     and rollback of standalone instances. Next: promote, once the operator
     can hand a cleaned-up copy back to its source (server name, jobs,
     credentials), and restore points of Availability Groups.
+11. `Snapshot` for provider-percona-xtradb-cluster (create, delete, reset).
+    Next: restore points, rollback and promote, multi-node resets, and
+    bootstrapping a node that the operator doesn't recover.

@@ -91,6 +91,18 @@ rules:
   - apiGroups: ["mssql.solanica.io"]
     resources: ["mssqlinstances", "mssqlavailabilitygroups"]
     verbs: ["get", "patch"]
+  # Percona XtraDB Cluster: the plugin reads a cluster's size and state, and
+  # stops it with spec.pause to replace its PVC. The system users' passwords
+  # travel with the data: the plugin records them with each snapshot and sets
+  # them in the operator's internal-<instance> Secret. Before resuming a
+  # cluster whose data it replaced, it clears status.recovery, or the
+  # operator would refuse to recover the new data's Galera position.
+  - apiGroups: ["pxc.percona.com"]
+    resources: ["perconaxtradbclusters"]
+    verbs: ["get", "list", "watch", "patch"]
+  - apiGroups: ["pxc.percona.com"]
+    resources: ["perconaxtradbclusters/status"]
+    verbs: ["patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

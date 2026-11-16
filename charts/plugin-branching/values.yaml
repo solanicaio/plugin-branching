@@ -29,6 +29,7 @@ plugin:
         - provider-cloudnative-pg
         - mariadb
         - mssql
+        - percona-xtradb-cluster
 
 # Everest's name for the cluster the plugin runs in. The plugin branches only
 # that cluster's instances.

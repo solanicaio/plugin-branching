@@ -7,7 +7,7 @@ import { Messages } from 'components/branches-tab/branches-tab.messages';
 const TAB_PATH = 'branches';
 // Providers the backend has a branching engine for; keep in sync with the
 // engines in backend/main.go and the chart's extensionPoints.
-const SUPPORTED_PROVIDERS = ['provider-cloudnative-pg', 'mariadb', 'mssql'];
+const SUPPORTED_PROVIDERS = ['provider-cloudnative-pg', 'mariadb', 'mssql', 'percona-xtradb-cluster'];
 
 const register: PluginRegisterFn = (api) => {
   const queryClient = new QueryClient();

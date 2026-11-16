@@ -28,6 +28,7 @@ measurements and the trade-offs.
 | `provider-cloudnative-pg` | `Clone` (PostgreSQL 18+, CloudNativePG 1.30+); `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`) |
 | `provider-mariadb` (`mariadb`) | `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`); MariaDB has no in-instance database copy, so no `Clone`. See [MariaDB](#mariadb) |
 | `provider-mssql` (`mssql`) | `Snapshot` (storage with a VolumeSnapshotClass, provider-mssql v0.1.17+, which bundles mssql-operator v0.1.17); reset, restore points and rollback on standalone instances; no promote yet. See [SQL Server](#sql-server) |
+| `provider-percona-xtradb-cluster` (`percona-xtradb-cluster`) | `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`, Percona Operator for MySQL based on PXC 1.20+); create, delete and reset only: no restore points, rollback or promote yet. See [Percona XtraDB Cluster](#percona-xtradb-cluster) |
 
 ## Branch
 
@@ -280,6 +281,46 @@ Measured on LKE with ZFS LocalPV, with the sources under write load
 (2 million rows, SQL Server 2025): a branch of a standalone instance Ready in
 36–39 s, of an Availability Group's secondary 37 s with no disconnection in
 the source's group, a restore point 3 s, a rollback 24 s and a reset 29 s.
+
+## Percona XtraDB Cluster
+
+The `Snapshot` method works for `provider-percona-xtradb-cluster` instances
+(the Percona Operator for MySQL based on Percona XtraDB Cluster), with
+these differences:
+
+- Only branch create, delete and reset are supported. Restore points,
+  rollback and promote aren't yet: the plugin refuses them before taking any
+  snapshot.
+- A branch is snapshotted from a Synced Galera node
+  (`wsrep_local_state_comment`) after a `wsrep_sync_wait` read, so it has
+  applied what the cluster committed before the request. The plugin prefers
+  the highest ordinal: HAProxy sends writes to `<instance>-pxc-0`.
+- The branch is a one-node cluster with one proxy (same type), started from
+  the snapshot (`spec.components.engine.parameters.bootstrap.volumeSnapshot.name`).
+  The snapshot's node had been running, so the branch starts as after a
+  crash: the plugin relies on the operator's automatic full-crash recovery
+  (`spec.pxc.autoRecovery`, on by default) to bootstrap it. It's its own
+  Galera cluster and can't join the source's.
+- The system users' passwords (root, operator, monitor, xtrabackup,
+  replication, proxyadmin) are in the data. The plugin records them with
+  every snapshot (Secret `<snapshot>-users`) and gives them to the instance
+  the snapshot's volume goes to as the operator's `internal-<instance>`
+  Secret; the operator logs in with them and changes them to the instance's
+  own (`everest-secrets-<instance>`, which it generates for a branch), so
+  branches never share their source's passwords. A branch is Ready once
+  they're changed.
+- The branch keeps the source's `server_uuid` and Galera state UUID.
+- Reset works for one-node branches only. To replace the volume, the plugin
+  pauses the cluster (`spec.pause`), swaps the PVC, sets the new data's
+  passwords, clears the operator's record of its last recovery
+  (`status.recovery`: the new data's Galera position is unrelated to it, and
+  the operator refuses to recover a position that went back), and resumes
+  it. The Instance isn't changed.
+- If the operator's recovery doesn't start (auto-recovery disabled, or a
+  node that never reaches the point where it waits for it), the branch or
+  reset stays pending; the plugin doesn't bootstrap the node itself yet.
+- The Branches tab shows on Percona XtraDB Cluster instances, with instance
+  branches only.
 
 ## Permissions
 
