@@ -77,6 +77,8 @@ type harness struct {
 	// rotating are the instances whose passwords the operator has seen
 	// differ: it changes them on its next pass.
 	rotating map[string]bool
+	// signalled are the pods sent the recovery signal.
+	signalled []string
 }
 
 func newScheme(t *testing.T) *runtime.Scheme {
@@ -147,6 +149,13 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		h.dialed = append(h.dialed, podByIP[addr]+"/"+password)
 		return &fakeSession{pod: podByIP[addr], h: h}, nil
 	}
+	h.e.exec = func(_ context.Context, _, pod string, command []string) (string, error) {
+		if !strings.Contains(strings.Join(command, " "), "kill -s USR1 1") {
+			h.t.Errorf("ran %v in %s", command, pod)
+		}
+		h.signalled = append(h.signalled, pod)
+		return "signalled", nil
+	}
 	return h
 }
 
@@ -184,6 +193,7 @@ func pod(inst string, i int, ready bool) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: pxcLabels(inst)},
 		Status: corev1.PodStatus{
+			Phase:      corev1.PodRunning,
 			PodIP:      ip(inst, i),
 			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: status}},
 		},
@@ -279,6 +289,8 @@ func (h *harness) secret(name string) *corev1.Secret {
 // snapshots get ready; a paused cluster's pods stop; a resumed one's start,
 // and it recovers from the full crash unless its last recovery is newer
 // than the data; a running instance's passwords are changed to its own.
+// A resumed cluster of several nodes, whose pxc-0 alone has data, waits
+// until pxc-0 is signalled to start it.
 func (h *harness) operator(inst string) {
 	h.t.Helper()
 	ctx := context.Background()
@@ -309,11 +321,16 @@ func (h *harness) operator(inst string) {
 			for i := 0; i < int(size); i++ {
 				_ = h.client.Create(ctx, pod(inst, i, true))
 			}
-			if _, found, _ := unstructured.NestedFieldNoCopy(cr.Object, "status", "recovery"); found {
+			state = "waiting"
+		case state == "waiting":
+			switch _, found, _ := unstructured.NestedFieldNoCopy(cr.Object, "status", "recovery"); {
+			case found:
 				// AutomaticRecoveryRefused: the data's seqno is behind.
 				state = "initializing"
-			} else {
+			case size == 1:
 				_ = unstructured.SetNestedField(cr.Object, map[string]any{"clusterUUID": "new", "lastRecoverySeqNo": int64(5)}, "status", "recovery")
+				state = stateReady
+			case slices.Contains(h.signalled, podName(inst, 0)):
 				state = stateReady
 			}
 		}
@@ -707,29 +724,227 @@ func TestStartLeavesThePasswordsOnceResumed(t *testing.T) {
 	}
 }
 
-func TestUnsupportedOperations(t *testing.T) {
+func TestPromoteUnsupported(t *testing.T) {
 	b, objs := resetBranch()
 	h := newHarness(t, objs...)
 	ctx := context.Background()
 	target := engine.Target{Namespace: ns, Instance: source}
-	rp := &v1alpha1.RestorePoint{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "rp1", UID: "rp-uid"}}
 	p := &engine.Progress{Values: map[string]string{engine.ProgressID: "op-uid"}}
-	_, createErr := h.e.CreateRestorePoint(ctx, target, rp, p)
 	for name, err := range map[string]error{
-		"CanPromote":         h.e.CanPromote(ctx, target, b),
-		"Promote":            h.e.Promote(ctx, target, b, p),
-		"CreateRestorePoint": createErr,
-		"Rollback":           h.e.Rollback(ctx, target, rp, p),
+		"CanPromote": h.e.CanPromote(ctx, target, b),
+		"Promote":    h.e.Promote(ctx, target, b, p),
 	} {
 		if f, ok := engine.IsFailed(err); !ok || f.Reason != engine.ReasonUnsupported || !strings.Contains(f.Message, "not supported yet for "+ProviderName) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if err := h.e.DeleteRestorePoint(ctx, target, rp); err != nil {
-		t.Errorf("DeleteRestorePoint: %v", err)
+	if len(h.writes) != 0 {
+		t.Errorf("writes %v", h.writes)
+	}
+}
+
+func newRestorePoint() *v1alpha1.RestorePoint {
+	return &v1alpha1.RestorePoint{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "rp1", UID: "rp-uid"}}
+}
+
+// createRestorePoint takes a restore point of shop and records its result.
+func (h *harness) createRestorePoint(rp *v1alpha1.RestorePoint) engine.RestorePointResult {
+	h.t.Helper()
+	p := &engine.Progress{Values: map[string]string{engine.ProgressID: "rp-op"}}
+	var res engine.RestorePointResult
+	h.run(source, func() (err error) {
+		res, err = h.e.CreateRestorePoint(context.Background(), engine.Target{Namespace: ns, Instance: source}, rp, p)
+		return err
+	})
+	rp.Status.Snapshots = res.Snapshots
+	return res
+}
+
+func TestCreateRestorePoint(t *testing.T) {
+	h := newHarness(t, sourceCluster()...)
+	rp := newRestorePoint()
+	res := h.createRestorePoint(rp)
+
+	first := podName(source, 0)
+	snapName := engine.RestorePointSnapshotName(rp, first)
+	if len(res.Snapshots) != 1 || res.Snapshots[0] != (v1alpha1.RestorePointSnapshot{Instance: first, VolumeSnapshot: snapName, Primary: true}) || res.CreatedAt.IsZero() {
+		t.Fatalf("result %+v", res)
+	}
+	// pxc-0, though a branch would snapshot pxc-2, after a causal read.
+	snap := h.get(volume.SnapshotGVK, snapName)
+	if pvc, _, _ := unstructured.NestedString(snap.Object, "spec", "source", "persistentVolumeClaimName"); pvc != pvcName(first) {
+		t.Errorf("snapshotted %s", pvc)
+	}
+	if n := len(h.calls); n < 2 || h.calls[n-2] != first+": SET SESSION wsrep_sync_wait = 1" {
+		t.Errorf("no causal read on %s: %v", first, h.calls)
+	}
+	if snap.GetLabels()[engine.RestorePointUIDLabel] != "rp-uid" || snap.GetAnnotations()[BootstrapInstanceAnnotation] != "" {
+		t.Errorf("snapshot metadata %v %v", snap.GetLabels(), snap.GetAnnotations())
+	}
+	recorded := h.secret(snapshotUsersSecretName(snapName))
+	if string(recorded.Data[rootKey]) != "shop-root" || len(recorded.OwnerReferences) != 1 || recorded.OwnerReferences[0].Name != snapName {
+		t.Errorf("recorded Secret %s %v", recorded.Data[rootKey], recorded.OwnerReferences)
+	}
+}
+
+func TestCreateRestorePointWaitsForTheFirstNode(t *testing.T) {
+	objs := sourceCluster()
+	for i, obj := range objs {
+		if obj.GetName() == podName(source, 0) {
+			objs[i] = pod(source, 0, false)
+		}
+	}
+	h := newHarness(t, objs...)
+	p := &engine.Progress{Values: map[string]string{engine.ProgressID: "rp-op"}}
+	_, err := h.e.CreateRestorePoint(context.Background(), engine.Target{Namespace: ns, Instance: source}, newRestorePoint(), p)
+	if pe, ok := engine.IsPending(err); !ok || !strings.Contains(pe.Message, "shop-pxc-0 isn't ready") {
+		t.Fatalf("got %v", err)
 	}
 	if len(h.writes) != 0 {
 		t.Errorf("writes %v", h.writes)
+	}
+}
+
+func TestRollback(t *testing.T) {
+	h := newHarness(t, sourceCluster()...)
+	rp := newRestorePoint()
+	h.createRestorePoint(rp)
+	snapName := rp.Status.Snapshots[0].VolumeSnapshot
+	// The instance's passwords change after the restore point: its data
+	// holds the old ones.
+	for _, name := range []string{usersSecretName(source), internalSecretName(source)} {
+		changed := users(name, "shop2")
+		changed.ResourceVersion = h.secret(name).ResourceVersion
+		if err := h.client.Update(context.Background(), changed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.writes, h.signalled = nil, nil
+
+	p := &engine.Progress{Values: map[string]string{engine.ProgressID: "op-uid"}}
+	h.run(source, func() error {
+		return h.e.Rollback(context.Background(), engine.Target{Namespace: ns, Instance: source}, rp, p)
+	})
+
+	order := []int{
+		h.index("patch PerconaXtraDBCluster "+source, `"pause":true`),
+		h.index("delete PVC " + pvcName(podName(source, 0))),
+		h.index("create PVC " + pvcName(podName(source, 0))),
+		h.index("patch Secret "+internalSecretName(source), `"root":"`+base64.StdEncoding.EncodeToString([]byte("shop-root"))),
+		h.index("patch PerconaXtraDBCluster "+source, `"pause":false`),
+	}
+	if !slices.IsSorted(order) {
+		t.Errorf("out of order %v: %v", order, h.writes)
+	}
+	var c corev1.PersistentVolumeClaim
+	if err := h.client.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: pvcName(podName(source, 0))}, &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Spec.DataSource == nil || c.Spec.DataSource.Name != snapName {
+		t.Errorf("pxc-0 PVC from %+v", c.Spec.DataSource)
+	}
+	// The other nodes' volumes are deleted, for the operator to make empty
+	// ones that copy pxc-0's data.
+	for _, i := range []int{1, 2} {
+		if err := h.client.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: pvcName(podName(source, i))}, &c); !apierrors.IsNotFound(err) {
+			t.Errorf("node %d kept its volume: %v", i, err)
+		}
+	}
+	if !slices.Equal(slices.Compact(h.signalled), []string{podName(source, 0)}) {
+		t.Errorf("signalled %v", h.signalled)
+	}
+	// The operator logged in with the restore point's passwords and changed
+	// them to the instance's current ones.
+	if got := h.loggedInWith[source]; got != "shop-root" {
+		t.Errorf("operator logged in with %q", got)
+	}
+	if got := h.secret(internalSecretName(source)); string(got.Data[rootKey]) != "shop2-root" {
+		t.Errorf("internal root %s", got.Data[rootKey])
+	}
+	if h.get(volume.SnapshotGVK, snapName) == nil {
+		t.Error("deleted the restore point's snapshot")
+	}
+}
+
+func TestRollbackOfOneNodeLeavesTheRecoveryToTheOperator(t *testing.T) {
+	b, objs := resetBranch()
+	h := newHarness(t, objs...)
+	rp := newRestorePoint()
+	snapName := engine.RestorePointSnapshotName(rp, podName(branch, 0))
+	snap := &unstructured.Unstructured{Object: map[string]any{"status": map[string]any{"readyToUse": true}}}
+	snap.SetGroupVersionKind(volume.SnapshotGVK)
+	snap.SetNamespace(ns)
+	snap.SetName(snapName)
+	if err := h.client.Create(context.Background(), snap); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.client.Create(context.Background(), users(snapshotUsersSecretName(snapName), "branch")); err != nil {
+		t.Fatal(err)
+	}
+	rp.Status.Snapshots = []v1alpha1.RestorePointSnapshot{{Instance: podName(branch, 0), VolumeSnapshot: snapName, Primary: true}}
+	p := &engine.Progress{Values: map[string]string{engine.ProgressID: "op-uid"}}
+	h.run(b.Status.Instance, func() error {
+		return h.e.Rollback(context.Background(), engine.Target{Namespace: ns, Instance: branch}, rp, p)
+	})
+	if len(h.signalled) != 0 {
+		t.Errorf("signalled %v", h.signalled)
+	}
+	h.index("patch status PerconaXtraDBCluster "+branch, `"recovery":null`)
+}
+
+func TestRollbackRefuses(t *testing.T) {
+	_, objs := resetBranch()
+	manyNodes := perconaXtraDBCluster(branch, 3, nil)
+	_ = unstructured.SetNestedField(manyNodes.Object, map[string]any{"kind": "VolumeSnapshot", "name": "snap"}, "spec", "pxc", "volumeSpec", "persistentVolumeClaim", "dataSource")
+	for name, tc := range map[string]struct {
+		snapshots []v1alpha1.RestorePointSnapshot
+		cr        *unstructured.Unstructured
+		reason    string
+		message   string
+	}{
+		"no snapshot of pxc-0": {
+			snapshots: []v1alpha1.RestorePointSnapshot{{Instance: podName(branch, 1), VolumeSnapshot: "rp-x"}},
+			reason:    engine.ReasonUnsupportedSource,
+			message:   "has no snapshot of " + podName(branch, 0),
+		},
+		"a branch of many nodes": {
+			snapshots: []v1alpha1.RestorePointSnapshot{{Instance: podName(branch, 0), VolumeSnapshot: "rp-x"}},
+			cr:        manyNodes,
+			reason:    engine.ReasonUnsupported,
+			message:   "scale " + branch + " to 1 node first",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			objs := slices.Clone(objs)
+			for i, obj := range objs {
+				if cr, ok := obj.(*unstructured.Unstructured); ok && tc.cr != nil && cr.GetKind() == PXCGVK.Kind && cr.GetName() == branch {
+					objs[i] = tc.cr
+				}
+			}
+			h := newHarness(t, objs...)
+			rp := newRestorePoint()
+			rp.Status.Snapshots = tc.snapshots
+			p := &engine.Progress{Values: map[string]string{engine.ProgressID: "op-uid"}}
+			err := h.e.Rollback(context.Background(), engine.Target{Namespace: ns, Instance: branch}, rp, p)
+			if f, ok := engine.IsFailed(err); !ok || f.Reason != tc.reason || !strings.Contains(f.Message, tc.message) {
+				t.Fatalf("got %v", err)
+			}
+			if len(h.writes) != 0 {
+				t.Errorf("writes %v", h.writes)
+			}
+		})
+	}
+}
+
+func TestDeleteRestorePoint(t *testing.T) {
+	h := newHarness(t, sourceCluster()...)
+	rp := newRestorePoint()
+	h.createRestorePoint(rp)
+	h.run(source, func() error {
+		return h.e.DeleteRestorePoint(context.Background(), engine.Target{Namespace: ns, Instance: source}, rp)
+	})
+	if h.get(volume.SnapshotGVK, rp.Status.Snapshots[0].VolumeSnapshot) != nil {
+		t.Error("kept the snapshot")
 	}
 }
 

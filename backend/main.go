@@ -170,12 +170,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("controller manager: %v", err)
 	}
+	pxcExec, err := pxc.NewPodExec(cfg)
+	if err != nil {
+		log.Fatalf("pod exec: %v", err)
+	}
 	engines := map[engine.Key]engine.Engine{
 		{Provider: cnpg.ProviderName, Method: v1alpha1.MethodClone}:       cnpg.New(mgr.GetAPIReader(), mgr.GetClient()),
 		{Provider: cnpg.ProviderName, Method: v1alpha1.MethodSnapshot}:    cnpg.NewSnapshot(mgr.GetAPIReader(), mgr.GetClient()),
 		{Provider: mariadb.ProviderName, Method: v1alpha1.MethodSnapshot}: mariadb.NewSnapshot(mgr.GetAPIReader(), mgr.GetClient()),
 		{Provider: mssql.ProviderName, Method: v1alpha1.MethodSnapshot}:   mssql.NewSnapshot(mgr.GetAPIReader(), mgr.GetClient()),
-		{Provider: pxc.ProviderName, Method: v1alpha1.MethodSnapshot}:     pxc.NewSnapshot(mgr.GetAPIReader(), mgr.GetClient()),
+		{Provider: pxc.ProviderName, Method: v1alpha1.MethodSnapshot}:     pxc.NewSnapshot(mgr.GetAPIReader(), mgr.GetClient(), pxcExec),
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

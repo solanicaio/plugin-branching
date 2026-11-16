@@ -87,15 +87,16 @@ type Engine struct {
 	writer client.Writer
 	status client.SubResourceWriter
 	dial   func(ctx context.Context, addr, password string) (session, error)
+	exec   PodExec
 	now    func() time.Time
 }
 
 var _ engine.Engine = (*Engine)(nil)
 var _ engine.Operations = (*Engine)(nil)
 
-// NewSnapshot returns the engine.
-func NewSnapshot(reader client.Reader, c client.Client) *Engine {
-	return &Engine{reader: reader, writer: c, status: c.Status(), dial: dialMySQL, now: time.Now}
+// NewSnapshot returns the engine; exec runs commands in PXC pods.
+func NewSnapshot(reader client.Reader, c client.Client, exec PodExec) *Engine {
+	return &Engine{reader: reader, writer: c, status: c.Status(), dial: dialMySQL, exec: exec, now: time.Now}
 }
 
 func (e *Engine) kit() *volume.Kit {

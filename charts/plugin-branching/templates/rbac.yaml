@@ -39,6 +39,12 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
+  # Percona XtraDB Cluster: a rollback of several nodes starts the cluster
+  # from pxc-0, as the operator's full-crash recovery does (kill -s USR1 1).
+  # get is for exec over WebSockets, create for SPDY.
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["get", "create"]
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
     verbs: ["get", "list", "create", "delete"]

@@ -89,6 +89,11 @@ func (w *paused) Ready(ctx context.Context) (bool, error) {
 	state, _, _ := unstructured.NestedString(cr.Object, "status", "state")
 	observed, _, _ := unstructured.NestedInt64(cr.Object, "status", "observedGeneration")
 	ready, _, _ := unstructured.NestedInt64(cr.Object, "status", "pxc", "ready")
+	if !isPaused && state != stateReady && w.c.size > 1 {
+		if err := w.e.bootstrap(ctx, w.c); err != nil {
+			return false, err
+		}
+	}
 	if isPaused || state != stateReady || observed < cr.GetGeneration() || int(ready) < w.c.size {
 		return false, nil
 	}
@@ -104,6 +109,34 @@ func (w *paused) Ready(ctx context.Context) (bool, error) {
 // KeepAnnotation keeps none of the old PVC's annotations: the operator sets
 // none, and the binding ones belong to the old volume.
 func (w *paused) KeepAnnotation(string) bool { return false }
+
+// recoverySignal has a node waiting for a full-crash recovery start the
+// cluster from its data, as the operator's recovery does
+// (kubectl exec <pod> -c pxc -- kill -s USR1 1); a node that isn't waiting
+// is left alone.
+const recoverySignal = `if [ -f /tmp/recovery-case ]; then kill -s USR1 1 && echo signalled; fi`
+
+// bootstrap starts a cluster of several nodes whose pxc-0 alone has data
+// from it. pxc-0 waits for a full-crash recovery, and the operator only
+// recovers once every node waits for one, which nodes with empty volumes
+// never do: they wait for pxc-0 to start, to copy its data (SST).
+func (e *Engine) bootstrap(ctx context.Context, c cluster) error {
+	name := podName(c.name, 0)
+	var pod corev1.Pod
+	if err := e.reader.Get(ctx, client.ObjectKey{Namespace: c.namespace, Name: name}, &pod); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
+		return nil
+	}
+	if e.exec == nil {
+		return engine.Failed(engine.ReasonUnsupported, "can't start %s: running commands in pods isn't set up", c.name)
+	}
+	if _, err := e.exec(ctx, c.namespace, name, []string{"/bin/sh", "-c", recoverySignal}); err != nil {
+		return engine.Pending(engine.ReasonInProgress, "start %s from %s: %v", c.name, name, err)
+	}
+	return nil
+}
 
 func (e *Engine) patch(ctx context.Context, namespace, name, patch string) error {
 	obj := &unstructured.Unstructured{}
@@ -264,12 +297,8 @@ func (e *Engine) Reset(ctx context.Context, target engine.Target, branch *v1alph
 	}, nil
 }
 
-var (
-	errPromoteUnsupported = engine.Failed(engine.ReasonUnsupported,
-		"promoting branches is not supported yet for %s", ProviderName)
-	errRestorePointsUnsupported = engine.Failed(engine.ReasonUnsupported,
-		"restore points and rollbacks are not supported yet for %s", ProviderName)
-)
+var errPromoteUnsupported = engine.Failed(engine.ReasonUnsupported,
+	"promoting branches is not supported yet for %s", ProviderName)
 
 var _ engine.PromoteChecker = (*Engine)(nil)
 
@@ -284,19 +313,107 @@ func (e *Engine) Promote(context.Context, engine.Target, *v1alpha1.Branch, *engi
 	return errPromoteUnsupported
 }
 
-// CreateRestorePoint isn't supported yet: it fails before taking anything.
-func (e *Engine) CreateRestorePoint(context.Context, engine.Target, *v1alpha1.RestorePoint, *engine.Progress) (engine.RestorePointResult, error) {
-	return engine.RestorePointResult{}, errRestorePointsUnsupported
+// CreateRestorePoint takes a crash-consistent snapshot of pxc-0 once it has
+// applied what the cluster committed before, with the system users'
+// passwords its data holds. One node's data is the restore point: a
+// rollback starts the cluster from it, and the other nodes copy it.
+func (e *Engine) CreateRestorePoint(ctx context.Context, target engine.Target, rp *v1alpha1.RestorePoint, p *engine.Progress) (engine.RestorePointResult, error) {
+	pod := podName(target.Instance, 0)
+	snapName := engine.RestorePointSnapshotName(rp, pod)
+	k := e.kit()
+	if !p.Done("snapshot") {
+		snap, err := k.Object(ctx, volume.SnapshotGVK, target.Namespace, snapName)
+		if err != nil {
+			return engine.RestorePointResult{}, err
+		}
+		if snap == nil {
+			plan := snapshotPlan{
+				name:   snapName,
+				node:   pod,
+				labels: map[string]string{engine.ManagedByLabel: engine.ManagedBy, engine.RestorePointUIDLabel: string(rp.UID)},
+			}
+			if err := e.snapshot(ctx, target, &plan); err != nil {
+				return engine.RestorePointResult{}, err
+			}
+		}
+		if err := e.ownSnapshotUsers(ctx, target.Namespace, snapName); err != nil {
+			return engine.RestorePointResult{}, err
+		}
+		if err := p.Finish(ctx, "snapshot"); err != nil {
+			return engine.RestorePointResult{}, err
+		}
+	}
+	at, err := k.SnapshotReady(ctx, target.Namespace, snapName)
+	if err != nil {
+		return engine.RestorePointResult{}, err
+	}
+	return engine.RestorePointResult{
+		CreatedAt: at,
+		Snapshots: []v1alpha1.RestorePointSnapshot{{Instance: pod, VolumeSnapshot: snapName, Primary: true}},
+	}, nil
 }
 
-// Rollback isn't supported yet: it fails before changing anything.
-func (e *Engine) Rollback(context.Context, engine.Target, *v1alpha1.RestorePoint, *engine.Progress) error {
-	return errRestorePointsUnsupported
+// Rollback swaps the restore point's snapshot in as pxc-0's volume, with
+// the system users' passwords it holds, which the operator then changes to
+// the instance's own; the other nodes get empty volumes and copy pxc-0's
+// data (SST) when they join. pxc-0 has to be the one with the data: the
+// operator starts the nodes in order, and a pxc-0 with an empty volume
+// would start a new, empty cluster. The cluster needn't be ready: rolling
+// back is often what fixes it.
+func (e *Engine) Rollback(ctx context.Context, target engine.Target, rp *v1alpha1.RestorePoint, p *engine.Progress) error {
+	first := podName(target.Instance, 0)
+	var snapName string
+	for _, snap := range rp.Status.Snapshots {
+		if snap.Instance == first {
+			snapName = snap.VolumeSnapshot
+		}
+	}
+	if snapName == "" {
+		return engine.Failed(engine.ReasonUnsupportedSource, "restore point %s has no snapshot of %s", rp.Name, first)
+	}
+	c, err := e.cluster(ctx, target)
+	if err == errClusterNotFound {
+		return engine.Failed(engine.ReasonNotReady, "PerconaXtraDBCluster %s not found", target.Instance)
+	}
+	if err != nil {
+		return err
+	}
+	if !p.Done("checked") {
+		// The operator makes the nodes' new volumes from the instance's own
+		// snapshot, a branch's: they wouldn't be empty, or would never be
+		// made once a reset deleted it.
+		cr, err := e.pxc(ctx, target.Namespace, target.Instance)
+		if err != nil {
+			return err
+		}
+		if _, fromSnapshot, _ := unstructured.NestedMap(cr.Object, "spec", "pxc", "volumeSpec", "persistentVolumeClaim", "dataSource"); fromSnapshot && c.size > 1 {
+			return engine.Failed(engine.ReasonUnsupported, "rolling back a branch of %d nodes isn't supported yet: scale %s to 1 node first", c.size, target.Instance)
+		}
+		if err := p.Finish(ctx, "checked"); err != nil {
+			return err
+		}
+	}
+	users, err := e.snapshotUsers(ctx, target.Namespace, snapName)
+	if err != nil {
+		return err
+	}
+	swaps := make([]volume.Swap, 0, c.size)
+	for _, pod := range c.pods() {
+		sw := volume.Swap{PVC: pvcName(pod)}
+		if pod == first {
+			sw.Snapshot = snapName
+		}
+		swaps = append(swaps, sw)
+	}
+	k := e.kit()
+	if err := k.SwapVolumes(ctx, &paused{e: e, c: c, users: users}, swaps, p, "swap"); err != nil {
+		return err
+	}
+	return k.CollectLeftovers(ctx)
 }
 
-// DeleteRestorePoint deletes what a restore point keeps, which is nothing
-// here: none can be taken. It doesn't fail, or a failed restore point
-// couldn't be deleted.
+// DeleteRestorePoint deletes the restore point's snapshot, and lets the
+// storage delete the volumes it kept retained.
 func (e *Engine) DeleteRestorePoint(ctx context.Context, _ engine.Target, rp *v1alpha1.RestorePoint) error {
 	k := e.kit()
 	if err := k.DeleteSnapshots(ctx, rp.Namespace, engine.RestorePointUIDLabel, string(rp.UID)); err != nil {
@@ -308,5 +425,15 @@ func (e *Engine) DeleteRestorePoint(ctx context.Context, _ engine.Target, rp *v1
 		}
 		return engine.Pending(engine.ReasonInProgress, "deleting %d volume snapshots", n)
 	}
-	return nil
+	names := map[string]bool{}
+	for _, snap := range rp.Status.Snapshots {
+		names[snap.VolumeSnapshot] = true
+	}
+	if n, err := k.CountContents(ctx, rp.Namespace, names); err != nil || n > 0 {
+		if err != nil {
+			return err
+		}
+		return engine.Pending(engine.ReasonInProgress, "deleting %d volume snapshot contents", n)
+	}
+	return k.CollectLeftovers(ctx)
 }

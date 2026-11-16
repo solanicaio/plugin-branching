@@ -28,7 +28,7 @@ measurements and the trade-offs.
 | `provider-cloudnative-pg` | `Clone` (PostgreSQL 18+, CloudNativePG 1.30+); `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`) |
 | `provider-mariadb` (`mariadb`) | `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`); MariaDB has no in-instance database copy, so no `Clone`. See [MariaDB](#mariadb) |
 | `provider-mssql` (`mssql`) | `Snapshot` (storage with a VolumeSnapshotClass, provider-mssql v0.1.17+, which bundles mssql-operator v0.1.17); reset, restore points and rollback on standalone instances; no promote yet. See [SQL Server](#sql-server) |
-| `provider-percona-xtradb-cluster` (`percona-xtradb-cluster`) | `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`, Percona Operator for MySQL based on PXC 1.20+); create, delete and reset only: no restore points, rollback or promote yet. See [Percona XtraDB Cluster](#percona-xtradb-cluster) |
+| `provider-percona-xtradb-cluster` (`percona-xtradb-cluster`) | `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`, Percona Operator for MySQL based on PXC 1.20+); create, delete, reset, restore points and rollback; no promote yet. See [Percona XtraDB Cluster](#percona-xtradb-cluster) |
 
 ## Branch
 
@@ -288,8 +288,7 @@ The `Snapshot` method works for `provider-percona-xtradb-cluster` instances
 (the Percona Operator for MySQL based on Percona XtraDB Cluster), with
 these differences:
 
-- Only branch create, delete and reset are supported. Restore points,
-  rollback and promote aren't yet: the plugin refuses them before taking any
+- Promote isn't supported yet: the plugin refuses it before taking any
   snapshot.
 - A branch is snapshotted from a Synced Galera node
   (`wsrep_local_state_comment`) after a `wsrep_sync_wait` read, so it has
@@ -317,9 +316,24 @@ these differences:
   (`status.recovery`: the new data's Galera position is unrelated to it, and
   the operator refuses to recover a position that went back), and resumes
   it. The Instance isn't changed.
-- If the operator's recovery doesn't start (auto-recovery disabled, or a
-  node that never reaches the point where it waits for it), the branch or
-  reset stays pending; the plugin doesn't bootstrap the node itself yet.
+- A restore point is one snapshot, of `<instance>-pxc-0`, taken once it's
+  Synced and after a `wsrep_sync_wait` read, with its passwords. A rollback
+  swaps it in as pxc-0's volume and gives the other nodes empty ones, which
+  copy pxc-0's data (SST) when they join: pxc-0 has to be the one with the
+  data, as the operator starts the nodes in order and an empty pxc-0 would
+  start a new cluster. The data's passwords are changed to the instance's
+  current ones, as after a reset.
+- The operator recovers a cluster only once every node waits for it, which
+  nodes with empty volumes never do. When a rollback restarts several
+  nodes, the plugin starts the cluster from pxc-0 itself, as the operator's
+  recovery would (`kill -s USR1 1` in its `pxc` container, so it needs
+  `pods/exec`), once pxc-0 waits for a recovery; one node is left to the
+  operator.
+- Rolling back a branch of several nodes isn't supported yet: the operator
+  would make the other nodes' volumes from the branch's snapshot.
+- If the operator's recovery of a one-node cluster doesn't start
+  (auto-recovery disabled, or a node that never reaches the point where it
+  waits for it), the branch, reset or rollback stays pending.
 - The Branches tab shows on Percona XtraDB Cluster instances, with instance
   branches only.
 

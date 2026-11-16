@@ -175,6 +175,8 @@ type snapshotPlan struct {
 	annotations map[string]string
 	// source was recorded by an earlier attempt.
 	source string
+	// node, if set, is the only node to snapshot.
+	node string
 	// beforeChange runs before anything changes.
 	beforeChange func(ctx context.Context) error
 	// record persists the pod chosen to snapshot.
@@ -193,7 +195,13 @@ func (e *Engine) snapshot(ctx context.Context, target engine.Target, plan *snaps
 		return err
 	}
 	candidates := c.candidates()
-	if slices.Contains(candidates, plan.source) {
+	switch {
+	case plan.node != "":
+		if !slices.Contains(candidates, plan.node) {
+			return engine.Pending(engine.ReasonNotReady, "node %s isn't ready", plan.node)
+		}
+		candidates = []string{plan.node}
+	case slices.Contains(candidates, plan.source):
 		candidates = append([]string{plan.source}, slices.DeleteFunc(candidates, func(p string) bool { return p == plan.source })...)
 	}
 	source, node, err := e.syncedNode(ctx, c, candidates)
