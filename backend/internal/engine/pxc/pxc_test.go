@@ -338,7 +338,15 @@ func (h *harness) operator(inst string) {
 		}
 		delete(h.rotating, inst)
 		h.loggedInWith[inst] = string(internal.Data[rootKey])
+		proxySQL := false
+		if cr != nil {
+			proxySQL, _, _ = unstructured.NestedBool(cr.Object, "spec", "proxysql", "enabled")
+		}
 		for _, user := range systemUsers {
+			// Like the operator, which changes proxyadmin only with ProxySQL.
+			if user == proxyAdminUser && !proxySQL {
+				continue
+			}
 			internal.Data[user] = want.Data[user]
 		}
 		if err := h.client.Update(ctx, &internal); err != nil {

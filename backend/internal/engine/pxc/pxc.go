@@ -52,6 +52,8 @@ const (
 // systemUsers are the users the operator manages and rotates.
 var systemUsers = []string{"root", "operator", "monitor", "xtrabackup", "replication", "proxyadmin"}
 
+const proxyAdminUser = "proxyadmin"
+
 // internalSecretName is the operator's Secret of the system users'
 // passwords the data holds, which it logs in with.
 func internalSecretName(inst string) string { return "internal-" + inst }

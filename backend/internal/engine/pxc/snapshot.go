@@ -387,7 +387,8 @@ func (e *Engine) branchUsers(ctx context.Context, branch *v1alpha1.Branch, snaps
 }
 
 // rotated tells whether the operator has changed an instance's system
-// users' passwords to the instance's own.
+// users' passwords to the instance's own. The operator changes proxyadmin
+// only on clusters with ProxySQL.
 func (e *Engine) rotated(ctx context.Context, namespace, inst string) error {
 	want, err := e.secretData(ctx, namespace, usersSecretName(inst))
 	if err != nil {
@@ -397,7 +398,18 @@ func (e *Engine) rotated(ctx context.Context, namespace, inst string) error {
 	if err != nil {
 		return err
 	}
+	cr, err := e.pxc(ctx, namespace, inst)
+	if err != nil {
+		return err
+	}
+	proxySQL := false
+	if cr != nil {
+		proxySQL, _, _ = unstructured.NestedBool(cr.Object, "spec", "proxysql", "enabled")
+	}
 	for _, user := range systemUsers {
+		if user == proxyAdminUser && !proxySQL {
+			continue
+		}
 		if v, ok := want[user]; ok && !bytes.Equal(have[user], v) {
 			return engine.Pending(engine.ReasonInProgress, "changing the system users' passwords of %s", inst)
 		}

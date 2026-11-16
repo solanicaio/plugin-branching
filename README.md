@@ -307,8 +307,9 @@ these differences:
   the snapshot's volume goes to as the operator's `internal-<instance>`
   Secret; the operator logs in with them and changes them to the instance's
   own (`everest-secrets-<instance>`, which it generates for a branch), so
-  branches never share their source's passwords. A branch is Ready once
-  they're changed.
+  branches never share their source's passwords (except proxyadmin with
+  HAProxy: the operator changes it only with ProxySQL, which uses it). A
+  branch is Ready once they're changed.
 - The branch keeps the source's `server_uuid` and Galera state UUID.
 - Reset works for one-node branches only. To replace the volume, the plugin
   pauses the cluster (`spec.pause`), swaps the PVC, sets the new data's
