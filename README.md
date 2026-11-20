@@ -25,9 +25,9 @@ measurements and the trade-offs.
 
 | Provider | Methods |
 |---|---|
-| `provider-cloudnative-pg` | `Clone` (PostgreSQL 18+, CloudNativePG 1.30+); `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`) |
+| `provider-cloudnative-pg` | `Clone` (PostgreSQL 18+, CloudNativePG 1.30+); `Snapshot` (storage with a VolumeSnapshotClass, provider-cloudnative-pg v0.4.0+ for its `bootstrap.volumeSnapshot`) |
 | `provider-mariadb` (`mariadb`) | `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`); MariaDB has no in-instance database copy, so no `Clone`. See [MariaDB](#mariadb) |
-| `provider-mssql` (`mssql`) | `Snapshot` (storage with a VolumeSnapshotClass, provider-mssql v0.1.17+, which bundles mssql-operator v0.1.17); reset, restore points and rollback on standalone instances; no promote yet. See [SQL Server](#sql-server) |
+| `provider-mssql` (`mssql`) | `Snapshot` (storage with a VolumeSnapshotClass, provider-mssql v0.3.0+, which bundles mssql-operator v0.2.0); reset, restore points and rollback on standalone instances; no promote yet. See [SQL Server](#sql-server) |
 
 ## Branch
 

@@ -158,12 +158,11 @@ make dev-deploy       # remote cluster (current kubeconfig context), image via d
 ## Dependencies on unmerged work in sibling repos
 
 The Snapshot method and swaps need provider and core changes. As of
-2026-11-12, these are still on pushed feature branches, not `main`:
+2026-11-20, these are still on pushed feature branches, not `main`:
 
 | Repo (`../openeverest/<repo>`) | Branch | Provides |
 |---|---|---|
-| `provider-cloudnative-pg` | `feat/bootstrap-volume-snapshot` (#130) | engine param `bootstrap.volumeSnapshot.name` → CNPG `bootstrap.recovery.volumeSnapshots`, gated by the bootstrap-instance annotation |
-| `provider-cloudnative-pg` | `feat/suspend` (#131) | Instance suspend via CNPG hibernation; leaves `cnpg.io/hibernation` to others (SSA) |
+| `provider-cloudnative-pg` | `feat/suspend` (openeverest/provider-cloudnative-pg#131) | Instance suspend via CNPG hibernation; leaves `cnpg.io/hibernation` to others (SSA) |
 | `provider-mariadb` | `fix/96-pvc-retention` (openeverest/provider-mariadb#126) | delete data PVCs with the Instance; without it the plugin deletes a branch's leftover PVCs |
 | `openeverest` | `feat/instance-suspend` | `Instance.spec.suspend` (openeverest/openeverest#3591); swaps should move to it once providers implement it |
 
@@ -171,10 +170,16 @@ provider-mariadb's `bootstrap.volumeSnapshot.name` (`bootstrapFrom.volumeSnapsho
 root password rotation for branches) is merged in `main`
 (openeverest/provider-mariadb#139), not yet released (latest v0.2.2).
 
-SQL Server is released: mssql-operator v0.1.17 (`MSSQLInstance.spec.bootstrap.volumeSnapshot`,
-fenced clean-up of copied data, also after a swap) and provider-mssql v0.1.17
+provider-cloudnative-pg's `bootstrap.volumeSnapshot.name` (→ CNPG
+`bootstrap.recovery.volumeSnapshots`, gated by the bootstrap-instance
+annotation; openeverest/provider-cloudnative-pg#130) is released in v0.4.0.
+
+SQL Server is released for OpenEverest 2.0.0-alpha.1: provider-mssql v0.3.0
 (engine param `bootstrap.volumeSnapshot.name` → the operator's `spec.bootstrap`,
-gated by the bootstrap-instance annotation; bundles the operator).
+gated by the bootstrap-instance annotation) bundles mssql-operator v0.2.0
+(`MSSQLInstance.spec.bootstrap.volumeSnapshot`, fenced clean-up of copied
+data, also after a swap). Earlier provider-mssql releases (v0.1.17+) predate
+alpha.1's Instance status.
 
 Related upstream asks: openeverest/openeverest#3509 (VolumeSnapshotClass as
 backup storage, for restore points as backups) and
