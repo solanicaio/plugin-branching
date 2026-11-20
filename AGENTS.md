@@ -149,6 +149,11 @@ make dev-deploy       # remote cluster (current kubeconfig context), image via d
 - **Only the local cluster.** The plugin acts on the cluster it runs in;
   requests for any `k8sCluster` other than the chart value (default `main`)
   are refused.
+- **Gate on Instance conditions, never the phase.** Since OpenEverest
+  2.0.0-alpha.1, `Instance.status.phase` is only `Pending`, `Provisioned`
+  or `Terminating`, and `status.message` is gone. Use
+  `engine.InstanceReady`: `Ready` is `True` and `status.observedGeneration`
+  has caught up, and `Stalled` means `Failed`.
 
 ## Dependencies on unmerged work in sibling repos
 

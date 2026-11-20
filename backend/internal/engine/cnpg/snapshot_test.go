@@ -243,7 +243,7 @@ func TestSnapshotCreate(t *testing.T) {
 	// Ready once the instance is.
 	_, err = h.create(t)
 	wantPending(t, err, engine.ReasonInProgress)
-	h.patch(t, inst, "Ready", "status", "phase")
+	h.patch(t, inst, []any{map[string]any{"type": "Ready", "status": "True"}}, "status", "conditions")
 	res, err := h.create(t)
 	if err != nil {
 		t.Fatal(err)

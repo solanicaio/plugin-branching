@@ -150,7 +150,7 @@ func statefulSet(name string, replicas int32) *appsv1.StatefulSet {
 	return &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(replicas)}}
 }
 
-func instance(name, phase string, labels map[string]string) *unstructured.Unstructured {
+func instance(name string, labels map[string]string) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"spec": map[string]any{
 			"providerRef": map[string]any{"name": ProviderName},
@@ -165,7 +165,7 @@ func instance(name, phase string, labels map[string]string) *unstructured.Unstru
 				"proxy": map[string]any{"type": "maxscale"},
 			},
 		},
-		"status": map[string]any{"phase": phase},
+		"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}},
 	}}
 	obj.SetGroupVersionKind(engine.InstanceGVK)
 	obj.SetNamespace(ns)
@@ -195,7 +195,7 @@ func sqlResource(kind, name, mdb string) *unstructured.Unstructured {
 func replicationSource() []client.Object {
 	objs := append(storageObjects(),
 		sqlResource("User", "shop-user", source), sqlResource("Grant", "shop-grant", source), sqlResource("User", "other-user", "other"),
-		instance(source, "Ready", nil), mariaDB(source, 2, true, "shop-0"), statefulSet(source, 2),
+		instance(source, nil), mariaDB(source, 2, true, "shop-0"), statefulSet(source, 2),
 		pod("shop-0", source, "10.0.0.10"), pod("shop-1", source, "10.0.0.11"),
 		pvc("shop-0", source), pvc("shop-1", source),
 		secret(rootSecretName(source), "shop-root"), secret(internalSecretName(source), "shop-root"),
@@ -304,7 +304,7 @@ func hooks(b *v1alpha1.Branch) engine.Hooks {
 }
 
 func TestBranchInstance(t *testing.T) {
-	inst, err := BranchInstance(instance(source, "Ready", nil), "shop-feature-x", "snap")
+	inst, err := BranchInstance(instance(source, nil), "shop-feature-x", "snap")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +353,7 @@ func TestCreateFromACaughtUpReplica(t *testing.T) {
 		if p, ok := engine.IsPending(err); ok && strings.Contains(p.Message, "starting the branch instance") {
 			// provider-mariadb starts it.
 			inst := h.get(engine.InstanceGVK, "shop-feature-x")
-			_ = unstructured.SetNestedField(inst.Object, "Ready", "status", "phase")
+			_ = unstructured.SetNestedSlice(inst.Object, []any{map[string]any{"type": "Ready", "status": "True"}}, "status", "conditions")
 			_ = h.client.Update(context.Background(), inst)
 			_ = h.client.Create(context.Background(), pod("shop-feature-x-0", "shop-feature-x", "10.0.1.10"))
 			_ = h.client.Create(context.Background(), secret(rootSecretName("shop-feature-x"), "branch-root"))
@@ -480,7 +480,7 @@ func TestResetRotatesTheSourcesRootPassword(t *testing.T) {
 	b.Status.Instance = "shop-feature-x"
 	b.Status.VolumeSnapshot = engine.SnapshotName(b)
 	objs := append(replicationSource(),
-		instance("shop-feature-x", "Ready", engine.BranchLabels(b.Name, string(b.UID))),
+		instance("shop-feature-x", engine.BranchLabels(b.Name, string(b.UID))),
 		mariaDB("shop-feature-x", 1, false, ""), statefulSet("shop-feature-x", 1),
 		pod("shop-feature-x-0", "shop-feature-x", "10.0.1.10"), pvc("shop-feature-x-0", "shop-feature-x"),
 		secret(rootSecretName("shop-feature-x"), "branch-root"), secret(internalSecretName("shop-feature-x"), "branch-root"),
@@ -515,7 +515,7 @@ func TestDeleteKeepsAnotherInstancesVolumes(t *testing.T) {
 	b := newBranch()
 	b.Status.Instance = "shop-feature-x"
 	// The branch's Instance was deleted, and another one took its name.
-	h := newHarness(t, instance("shop-feature-x", "Ready", nil), pvc("shop-feature-x-0", "shop-feature-x"))
+	h := newHarness(t, instance("shop-feature-x", nil), pvc("shop-feature-x-0", "shop-feature-x"))
 	if err := h.e.Delete(context.Background(), engine.Target{Namespace: ns, Instance: source}, b); err != nil {
 		t.Fatal(err)
 	}
@@ -592,7 +592,7 @@ func galeraSource() []client.Object {
 	mdb := mariaDB(source, 3, false, "shop-0")
 	_ = unstructured.SetNestedField(mdb.Object, true, "spec", "galera", "enabled")
 	return append(storageObjects(),
-		instance(source, "Ready", nil), mdb, statefulSet(source, 3),
+		instance(source, nil), mdb, statefulSet(source, 3),
 		pod("shop-0", source, "10.0.0.10"), pod("shop-1", source, "10.0.0.11"), pod("shop-2", source, "10.0.0.12"),
 		pvc("shop-0", source), pvc("shop-1", source), pvc("shop-2", source),
 		secret(rootSecretName(source), "shop-root"), secret(internalSecretName(source), "shop-root"),

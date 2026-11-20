@@ -223,7 +223,13 @@ func (e *Engine) settled(ctx context.Context, namespace, inst string) error {
 	if obj == nil {
 		return engine.Failed(engine.ReasonInstanceMissing, "instance %s not found", inst)
 	}
-	return instanceReady(obj)
+	// The swap is done and a failed operation stays failed: a stalled
+	// instance is waited for, as a person may still fix it.
+	err = engine.InstanceReady(obj)
+	if f, ok := engine.IsFailed(err); ok {
+		return engine.Pending(engine.ReasonNotReady, "%s", f.Message)
+	}
+	return err
 }
 
 // sqlResourceKinds are the operator's resources it applies with SQL.

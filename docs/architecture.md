@@ -800,6 +800,8 @@ The plugin acts on the cluster it runs in, so requests for another
 | Cluster not ready, role not applied yet | `Pending`, retried |
 | Crash or timeout between `CREATE DATABASE` and the status update | the next reconcile finds the database with the branch's comment, or without a comment once `createStartedAt` is set, and adopts it; deleting the Branch drops a database that has its comment |
 | Branch database dropped by hand | `Failed`, `DatabaseMissing`; deleting the `Branch` then succeeds |
+| Snapshot branch Instance not converged (its `Ready` condition isn't `True`, or `status.observedGeneration` is behind) | `Pending`, `InProgress`, with the `Ready` condition's message and reason |
+| Snapshot branch Instance `Stalled` (OpenEverest says only a person can fix it) | `Failed`, `InstanceStalled`, retried: the branch becomes `Ready` if the Instance recovers. During an operation (MariaDB's root password rotation after a swap) it stays pending instead, because a failed operation is final and the swap is already done |
 
 ## Roadmap
 

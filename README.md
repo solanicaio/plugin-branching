@@ -314,6 +314,10 @@ NetworkPolicies must allow that.
 
 ## Installation
 
+Needs OpenEverest 2.0.0-alpha.1 or later, with providers built for it. The
+plugin waits for a branch Instance's `Ready` condition; the Instance phases
+of earlier previews are no longer read.
+
 ```bash
 helm install plugin-branching charts/plugin-branching --namespace everest-system
 ```
