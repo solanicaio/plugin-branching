@@ -318,9 +318,18 @@ Needs OpenEverest 2.0.0-alpha.1 or later, with providers built for it. The
 plugin waits for a branch Instance's `Ready` condition; the Instance phases
 of earlier previews are no longer read.
 
+Released charts and images are on GHCR; see
+[Releases](https://github.com/solanicaio/plugin-branching/releases) for
+versions:
+
 ```bash
-helm install plugin-branching charts/plugin-branching --namespace everest-system
+helm install plugin-branching \
+  oci://ghcr.io/solanicaio/charts/plugin-branching \
+  --version <version> --namespace everest-system
 ```
+
+From a checkout, `helm install plugin-branching charts/plugin-branching
+--namespace everest-system` installs the image of the chart's `appVersion`.
 
 Helm installs the CRDs from `crds/` but never upgrades them; on upgrades
 apply them first:
@@ -328,6 +337,16 @@ apply them first:
 ```bash
 kubectl apply --server-side --force-conflicts -f charts/plugin-branching/crds
 ```
+
+### Releasing
+
+Push a `vX.Y.Z` tag (`vX.Y.Z-<suffix>` for a prerelease). The
+[Release workflow](.github/workflows/release.yml) runs the tests, builds the
+frontend and pushes the multi-arch image
+`ghcr.io/solanicaio/plugin-branching:<version>` (and `latest` for final
+releases). Then it pushes the chart, with `version` and `appVersion` set from
+the tag, to `oci://ghcr.io/solanicaio/charts`, and creates the GitHub release
+with install notes and generated release notes.
 
 ## API
 

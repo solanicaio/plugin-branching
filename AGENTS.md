@@ -88,6 +88,11 @@ make dev-deploy       # remote cluster (current kubeconfig context), image via d
 
 - CI (`.github/workflows/ci.yml`) runs `npm ci`, `npm test`,
   `npm run build`, then `go vet`, `go test` and `go build` in `backend/`.
+- Releases come from a `vX.Y.Z` tag: `.github/workflows/release.yml` tests,
+  pushes `ghcr.io/solanicaio/plugin-branching:<version>`, sets the chart's
+  `version`/`appVersion` from the tag, pushes it to
+  `oci://ghcr.io/solanicaio/charts`, and creates the GitHub release. Don't
+  bump `Chart.yaml` by hand for a release.
 - After changing `api/v1alpha1`, run `make generate` and commit both the
   generated code and the CRDs.
 - Helm installs CRDs but never upgrades them. On upgrade, run
