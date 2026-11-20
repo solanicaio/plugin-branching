@@ -21,11 +21,6 @@ var (
 	VolumeSnapshotClassGVK = volume.SnapshotClassGVK
 )
 
-const (
-	instancePhaseReady  = "Ready"
-	instancePhaseFailed = "Failed"
-)
-
 // BootstrapInstanceAnnotation is provider-cloudnative-pg's authorization for
 // a VolumeSnapshot to start the Instance it names: Everest users can't set it.
 const BootstrapInstanceAnnotation = "provider-cloudnative-pg.openeverest.io/bootstrap-instance"
@@ -259,17 +254,8 @@ func (e *SnapshotEngine) checkpointer(ctx context.Context, c cluster) (session, 
 }
 
 func (e *SnapshotEngine) waitForInstance(ctx context.Context, branch *v1alpha1.Branch, inst *unstructured.Unstructured) (engine.Result, error) {
-	phase, _, _ := unstructured.NestedString(inst.Object, "status", "phase")
-	switch phase {
-	case instancePhaseReady:
-	case instancePhaseFailed:
-		message, _, _ := unstructured.NestedString(inst.Object, "status", "message")
-		return engine.Result{}, engine.Failed(engine.ReasonNotReady, "the branch instance failed: %s", message)
-	default:
-		if phase == "" {
-			phase = "pending"
-		}
-		return engine.Result{}, engine.Pending(engine.ReasonInProgress, "the branch instance is %s", phase)
+	if err := engine.InstanceReady(inst); err != nil {
+		return engine.Result{}, err
 	}
 	result := engine.Result{
 		Instance:       inst.GetName(),

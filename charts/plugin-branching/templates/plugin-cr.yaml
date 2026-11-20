@@ -21,14 +21,14 @@ spec:
       {{- toYaml .Values.plugin.extensionPoints | nindent 6 }}
   permissions:
     - verb: read
-      resource: database-clusters
+      resource: instances
     - verb: read-connection
-      resource: database-clusters
+      resource: instances
     # Snapshot branches are new instances, made and deleted for the user.
     - verb: create
-      resource: database-clusters
+      resource: instances
     - verb: delete
-      resource: database-clusters
+      resource: instances
     # Reset, rollback and promote replace an instance's data.
     - verb: update
-      resource: database-clusters
+      resource: instances

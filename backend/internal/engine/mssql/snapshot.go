@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -19,8 +18,6 @@ import (
 )
 
 const (
-	instancePhaseReady  = "Ready"
-	instancePhaseFailed = "Failed"
 	// branchEdition is free for development and testing, whatever the
 	// source's edition: it has every Enterprise feature.
 	branchEdition = "Developer"
@@ -452,7 +449,7 @@ func (e *Engine) branchSA(ctx context.Context, branch *v1alpha1.Branch, snapshot
 // operator has cleaned up the copy and SQL Server runs with the branch's
 // own SA password.
 func (e *Engine) waitForInstance(ctx context.Context, branch *v1alpha1.Branch, inst *unstructured.Unstructured) (engine.Result, error) {
-	if err := instanceReady(inst); err != nil {
+	if err := engine.InstanceReady(inst); err != nil {
 		return engine.Result{}, err
 	}
 	result := engine.Result{
@@ -468,26 +465,6 @@ func (e *Engine) waitForInstance(ctx context.Context, branch *v1alpha1.Branch, i
 		result.Duration = e.now().Sub(start.Time)
 	}
 	return result, nil
-}
-
-func instanceReady(inst *unstructured.Unstructured) error {
-	phase, _, _ := unstructured.NestedString(inst.Object, "status", "phase")
-	switch phase {
-	case instancePhaseReady:
-		return nil
-	case instancePhaseFailed:
-		message, _, _ := unstructured.NestedString(inst.Object, "status", "message")
-		return engine.Failed(engine.ReasonNotReady, "instance %s failed: %s", inst.GetName(), message)
-	default:
-		message, _, _ := unstructured.NestedString(inst.Object, "status", "message")
-		if phase == "" {
-			phase = "pending"
-		}
-		if message != "" {
-			return engine.Pending(engine.ReasonInProgress, "instance %s is %s: %s", inst.GetName(), strings.ToLower(phase), message)
-		}
-		return engine.Pending(engine.ReasonInProgress, "instance %s is %s", inst.GetName(), strings.ToLower(phase))
-	}
 }
 
 func (e *Engine) Observe(ctx context.Context, _ engine.Target, branch *v1alpha1.Branch) error {

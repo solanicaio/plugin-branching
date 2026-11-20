@@ -135,7 +135,7 @@ func everestInstance(name, topology string, replicas int64, params map[string]an
 			"components":  map[string]any{"engine": eng},
 			"backup":      map[string]any{"enabled": true},
 		},
-		"status": map[string]any{"phase": "Ready"},
+		"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}},
 	}}
 	obj.SetGroupVersionKind(engine.InstanceGVK)
 	obj.SetNamespace(ns)
@@ -341,13 +341,12 @@ func TestCreateFromStandalone(t *testing.T) {
 		t.Errorf("branch bootstraps from %q", name)
 	}
 
-	_ = unstructured.SetNestedField(inst.Object, "Provisioning", "status", "phase")
-	_ = unstructured.SetNestedField(inst.Object, "cleaning up copied data (fencing)", "status", "message")
+	_ = unstructured.SetNestedSlice(inst.Object, []any{map[string]any{"type": "Ready", "status": "False", "reason": "Creating", "message": "cleaning up copied data (fencing)"}}, "status", "conditions")
 	_ = h.client.Update(ctx, inst)
 	_, err = h.e.Create(ctx, target, branch, hooksFor(branch))
 	wantPending(t, err, "cleaning up copied data")
 
-	_ = unstructured.SetNestedField(inst.Object, "Ready", "status", "phase")
+	_ = unstructured.SetNestedSlice(inst.Object, []any{map[string]any{"type": "Ready", "status": "True"}}, "status", "conditions")
 	_ = h.client.Update(ctx, inst)
 	res, err := h.e.Create(ctx, target, branch, hooksFor(branch))
 	if err != nil || res.Instance != "src-feature" || res.VolumeSnapshot != snapName {

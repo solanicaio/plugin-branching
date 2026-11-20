@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -16,11 +15,6 @@ import (
 	"github.com/solanicaio/plugin-branching/backend/api/v1alpha1"
 	"github.com/solanicaio/plugin-branching/backend/internal/engine"
 	"github.com/solanicaio/plugin-branching/backend/internal/engine/volume"
-)
-
-const (
-	instancePhaseReady  = "Ready"
-	instancePhaseFailed = "Failed"
 )
 
 // BranchInstance is the Instance a branch named name makes, for the API to
@@ -414,7 +408,7 @@ func (e *Engine) snapshotRoot(ctx context.Context, namespace, snapshot string) (
 // replication settings a replica's snapshot carries: the branch mustn't
 // replicate from the source.
 func (e *Engine) waitForInstance(ctx context.Context, branch *v1alpha1.Branch, inst *unstructured.Unstructured) (engine.Result, error) {
-	if err := instanceReady(inst); err != nil {
+	if err := engine.InstanceReady(inst); err != nil {
 		return engine.Result{}, err
 	}
 	if err := e.detach(ctx, branch.Namespace, inst.GetName()); err != nil {
@@ -433,22 +427,6 @@ func (e *Engine) waitForInstance(ctx context.Context, branch *v1alpha1.Branch, i
 		result.Duration = e.now().Sub(start.Time)
 	}
 	return result, nil
-}
-
-func instanceReady(inst *unstructured.Unstructured) error {
-	phase, _, _ := unstructured.NestedString(inst.Object, "status", "phase")
-	switch phase {
-	case instancePhaseReady:
-		return nil
-	case instancePhaseFailed:
-		message, _, _ := unstructured.NestedString(inst.Object, "status", "message")
-		return engine.Failed(engine.ReasonNotReady, "instance %s failed: %s", inst.GetName(), message)
-	default:
-		if phase == "" {
-			phase = "pending"
-		}
-		return engine.Pending(engine.ReasonInProgress, "instance %s is %s", inst.GetName(), strings.ToLower(phase))
-	}
 }
 
 // detach clears a standalone instance's replication settings.
