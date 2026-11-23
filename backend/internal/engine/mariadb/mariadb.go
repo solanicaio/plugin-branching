@@ -117,20 +117,32 @@ func (c cluster) pods() []string {
 // snapshotSource picks the pod to snapshot: a ready replica, the last ready
 // Galera node, or the only node.
 func (c cluster) snapshotSource() string {
+	if pods := c.snapshotCandidates(); len(pods) > 0 {
+		return pods[0]
+	}
+	return ""
+}
+
+// snapshotCandidates are the pods that can be snapshotted, best first:
+// ready replicas, then the primary; Galera nodes from the last.
+func (c cluster) snapshotCandidates() []string {
+	var out []string
 	switch {
 	case c.replication:
 		for _, pod := range c.readyPods {
 			if pod != c.primary {
-				return pod
+				out = append(out, pod)
 			}
 		}
 		if slices.Contains(c.readyPods, c.primary) {
-			return c.primary
+			out = append(out, c.primary)
 		}
-	case len(c.readyPods) > 0:
-		return c.readyPods[len(c.readyPods)-1]
+	default:
+		for i := len(c.readyPods) - 1; i >= 0; i-- {
+			out = append(out, c.readyPods[i])
+		}
 	}
-	return ""
+	return out
 }
 
 var errClusterNotFound = fmt.Errorf("MariaDB not found")

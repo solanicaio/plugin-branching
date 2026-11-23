@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -108,6 +109,9 @@ type createBranchRequest struct {
 	SourceConnections string `json:"sourceConnections"`
 	// InstanceName defaults to <instance>-<name>, for Snapshot.
 	InstanceName string `json:"instanceName"`
+	// Resources of the branch Instance's engine, for Snapshot; the source's
+	// by default.
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
 func badRequest(message string) error {
@@ -408,8 +412,8 @@ func (s *server) handleCreateBranch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) cloneSpec(spec *v1alpha1.BranchSpec, req createBranchRequest, existing []v1alpha1.Branch) error {
-	if req.InstanceName != "" {
-		return badRequest("instanceName is for the Snapshot method")
+	if req.InstanceName != "" || req.Resources != nil {
+		return badRequest("instanceName and resources are for the Snapshot method")
 	}
 	if req.SourceDatabase == "" || len(req.SourceDatabase) > maxDatabaseLength {
 		return badRequest("invalid source database")
@@ -463,6 +467,9 @@ func (s *server) snapshotSpec(ctx context.Context, a access, eng engine.Engine, 
 	if err != nil {
 		return badRequest(err.Error())
 	}
+	if err := engine.SetResources(inst, req.Resources); err != nil {
+		return badRequest(err.Error())
+	}
 	body, err := json.Marshal(inst.Object)
 	if err != nil {
 		return err
@@ -475,6 +482,7 @@ func (s *server) snapshotSpec(ctx context.Context, a access, eng engine.Engine, 
 		return err
 	}
 	spec.InstanceName = req.InstanceName
+	spec.Resources = req.Resources
 	return nil
 }
 

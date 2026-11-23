@@ -151,6 +151,9 @@ func (e *Engine) Create(ctx context.Context, target engine.Target, branch *v1alp
 	if err != nil {
 		return engine.Result{}, engine.Failed(engine.ReasonUnsupportedSource, "%v", err)
 	}
+	if err := engine.SetResources(inst, branch.Spec.Resources); err != nil {
+		return engine.Result{}, engine.Failed(engine.ReasonUnsupportedSource, "%v", err)
+	}
 	// No owner reference: the finalizer deletes the Instance, then the
 	// snapshot, and not at all with deletionPolicy Retain.
 	inst.SetLabels(engine.BranchLabels(branch.Name, uid))

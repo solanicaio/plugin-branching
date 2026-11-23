@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -68,6 +69,38 @@ func BranchInstance(source *unstructured.Unstructured, name, snapshot string) (*
 	return out, nil
 }
 
+// branchInstance is the Instance a branch makes, with the Branch's
+// resources. A branch given less memory than its source gets an InnoDB
+// buffer pool of half of it: the source's configuration may size the pool
+// past the new limit.
+func (e *Engine) branchInstance(source *unstructured.Unstructured, branch *v1alpha1.Branch, name, snapshot string) (*unstructured.Unstructured, error) {
+	inst, err := BranchInstance(source, name, snapshot)
+	if err != nil {
+		return nil, err
+	}
+	res := branch.Spec.Resources
+	if err := engine.SetResources(inst, res); err != nil {
+		return nil, err
+	}
+	if res == nil {
+		return inst, nil
+	}
+	memory, ok := res.Limits[corev1.ResourceMemory]
+	if !ok {
+		memory, ok = res.Requests[corev1.ResourceMemory]
+	}
+	if !ok || memory.IsZero() {
+		return inst, nil
+	}
+	pool := max(memory.Value()/2/(1<<20), 128)
+	configuration, _, _ := unstructured.NestedString(inst.Object, "spec", "components", engineComponent, "parameters", "configuration")
+	configuration = strings.TrimRight(configuration, "\n") + fmt.Sprintf("\n[mariadb]\ninnodb_buffer_pool_size=%dM\n", pool)
+	if err := unstructured.SetNestedField(inst.Object, strings.TrimLeft(configuration, "\n"), "spec", "components", engineComponent, "parameters", "configuration"); err != nil {
+		return nil, err
+	}
+	return inst, nil
+}
+
 func (e *Engine) Create(ctx context.Context, target engine.Target, branch *v1alpha1.Branch, hooks engine.Hooks) (engine.Result, error) {
 	name := branch.Spec.InstanceName
 	uid := string(branch.UID)
@@ -98,11 +131,16 @@ func (e *Engine) Create(ctx context.Context, target engine.Target, branch *v1alp
 	if snap != nil && !engine.MadeFor(snap, uid) {
 		return engine.Result{}, engine.Failed(engine.ReasonInstanceExists, "volume snapshot %q already exists", snapName)
 	}
+	inst, err = e.branchInstance(source, branch, name, snapName)
+	if err != nil {
+		return engine.Result{}, engine.Failed(engine.ReasonUnsupportedSource, "%v", err)
+	}
 	if snap == nil {
 		plan := snapshotPlan{
 			name:        snapName,
 			labels:      engine.BranchLabels(branch.Name, uid),
 			annotations: map[string]string{BootstrapInstanceAnnotation: name},
+			placement:   branchPlacement(branch.Name, name, engine.EngineRequests(inst)),
 			gtid:        branch.Status.TargetLSN,
 			source:      branch.Status.SnapshotSource,
 			beforeChange: func(ctx context.Context) error {
@@ -136,10 +174,6 @@ func (e *Engine) Create(ctx context.Context, target engine.Target, branch *v1alp
 		return engine.Result{}, err
 	}
 
-	inst, err = BranchInstance(source, name, snapName)
-	if err != nil {
-		return engine.Result{}, engine.Failed(engine.ReasonUnsupportedSource, "%v", err)
-	}
 	// No owner reference: the finalizer deletes the Instance, then the
 	// snapshot, and not at all with deletionPolicy Retain.
 	inst.SetLabels(engine.BranchLabels(branch.Name, uid))
@@ -168,6 +202,9 @@ type snapshotPlan struct {
 	// record persists the primary's GTID position at the first attempt and
 	// the pod chosen to snapshot.
 	record func(ctx context.Context, gtid, source string) error
+	// placement, if any, is the pod a volume made from the snapshot will
+	// run: the pod to snapshot is picked on a node with room for it.
+	placement *placement
 }
 
 // snapshot takes a crash-consistent snapshot of the instance with every
@@ -183,7 +220,9 @@ func (e *Engine) snapshot(ctx context.Context, target engine.Target, plan *snaps
 	}
 	source := plan.source
 	if !slices.Contains(c.readyPods, source) {
-		source = c.snapshotSource()
+		if source, err = e.pickSource(ctx, c, c.snapshotCandidates(), plan.placement); err != nil {
+			return err
+		}
 	}
 	if source == "" {
 		return engine.Pending(engine.ReasonNotReady, "no ready node to snapshot")

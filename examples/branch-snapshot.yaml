@@ -10,3 +10,9 @@ spec:
     name: orders
   method: Snapshot
   instanceName: orders-pr-42
+  # The branch engine's resources instead of the source's (immutable). On
+  # node-local storage the branch runs on its snapshot's node: smaller
+  # requests fit more branches there.
+  # resources:
+  #   requests: {cpu: 250m, memory: 1Gi}
+  #   limits: {memory: 1Gi}

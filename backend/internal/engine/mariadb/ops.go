@@ -102,7 +102,11 @@ func (s *suspended) Ready(ctx context.Context) (bool, error) {
 	}
 	for _, pod := range s.c.pods() {
 		if !ready[pod] {
-			return false, nil
+			why, err := s.e.unschedulable(ctx, s.c.namespace, pod)
+			if err != nil || why == "" {
+				return false, err
+			}
+			return false, engine.Pending(engine.ReasonInsufficientCapacity, "%s can't be scheduled: %s", pod, why)
 		}
 	}
 	if !s.c.galera || s.bootstrap == "" {
@@ -321,11 +325,16 @@ func (e *Engine) Reset(ctx context.Context, target engine.Target, branch *v1alph
 			return engine.Result{}, err
 		}
 		if snap == nil {
+			need, err := e.branchRequests(ctx, branch.Namespace, name)
+			if err != nil {
+				return engine.Result{}, err
+			}
 			plan := snapshotPlan{
-				name:   snapName,
-				labels: engine.BranchLabels(branch.Name, string(branch.UID)),
-				gtid:   p.Get("gtid"),
-				source: p.Get("source"),
+				name:      snapName,
+				labels:    engine.BranchLabels(branch.Name, string(branch.UID)),
+				gtid:      p.Get("gtid"),
+				source:    p.Get("source"),
+				placement: branchPlacement(branch.Name, name, need),
 				record: func(ctx context.Context, gtid, source string) error {
 					return p.Set(ctx, "gtid", gtid, "source", source)
 				},
@@ -403,6 +412,20 @@ func (e *Engine) Promote(ctx context.Context, target engine.Target, branch *v1al
 	}
 	snapName := name + "-promote-" + engine.ShortHash(p.Get(engine.ProgressID))
 	k := e.kit()
+	if !p.Done("capacity") {
+		// Checked again before anything changes: the node may have filled
+		// up since the controller checked.
+		bootstrap, err := e.promotePlan(ctx, target, branch)
+		if err != nil {
+			return err
+		}
+		if err := p.Set(ctx, "bootstrap", bootstrap); err != nil {
+			return err
+		}
+		if err := p.Finish(ctx, "capacity"); err != nil {
+			return err
+		}
+	}
 	if !p.Done("snapshot") {
 		snap, err := k.Object(ctx, volume.SnapshotGVK, branch.Namespace, snapName)
 		if err != nil {
@@ -444,7 +467,10 @@ func (e *Engine) Promote(ctx context.Context, target engine.Target, branch *v1al
 	w := &suspended{e: e, c: c, root: root, rotate: true}
 	var swaps []volume.Swap
 	if c.galera {
-		w.bootstrap = c.primary
+		w.bootstrap = p.Get("bootstrap")
+		if w.bootstrap == "" {
+			w.bootstrap = c.primary
+		}
 		swaps = galeraSwaps(c, w.bootstrap, snapName)
 	} else {
 		for _, pod := range c.pods() {

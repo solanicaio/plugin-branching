@@ -31,7 +31,12 @@ changing behavior, and update both when behavior changes.
   restarts. An engine only implements `volume.Workload`: CloudNativePG uses
   `cnpg.io/hibernation`, MariaDB uses `spec.suspend` and scales the
   StatefulSet to 0, and SQL Server uses the mssql-operator's `spec.paused`.
-- Engines that can't promote implement `engine.PromoteChecker`: the
+- `volume/capacity.go` finds a node-local volume's node (from the PV's node
+  affinity, never the PVC's `selected-node`, which ZFS LocalPV ignores for
+  clones) and a node's free CPU and memory. The MariaDB engine snapshots a
+  node with room for the branch and refuses promotions that wouldn't fit
+  (`InsufficientCapacity`); `Branch.spec.resources` sizes branch Instances.
+- Engines that can't promote every branch implement `engine.PromoteChecker` (SQL Server: none; MariaDB: not without room on the branch's node): the
   controller asks before taking the restore point that comes first.
 - When adding a provider, keep three lists in sync: the engine map in
   `backend/main.go`, `SUPPORTED_PROVIDERS` in `src/main.tsx`, and

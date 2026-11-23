@@ -156,6 +156,8 @@ spec:
     name: orders-db
   method: Snapshot
   instanceName: orders-db-pr-42     # immutable; the branch Instance and its VolumeSnapshot
+  resources:                        # immutable, optional: the branch engine's, instead of the source's
+    requests: {cpu: 250m, memory: 1Gi}
 status:
   phase: Ready                      # Creating while it waits for the standby, snapshot and instance
   instance: orders-db-pr-42
@@ -662,9 +664,28 @@ annotated `provider-mariadb.openeverest.io/bootstrap-instance`.
   reconfigures replication on start. On node-local copy-on-write storage
   they all run on the branch's node: it needs room for them. Rolling back to
   the restore point taken first puts each node back on its own volume.
+- **Node capacity.** A volume made from a snapshot on node-local storage
+  lives on the snapshot's node, and so must its pod. The volume's node is
+  read from the PV's required node affinity, not the PVC's
+  `volume.kubernetes.io/selected-node`: for a clone, ZFS LocalPV ignores the
+  scheduler's pick, which the annotation records. Before snapshotting for a
+  branch or reset, the plugin picks a candidate (replicas, then the
+  primary; Galera nodes from the last) whose node's allocatable CPU and
+  memory, less the requests of its pods, fit the branch's requests, and
+  waits with `InsufficientCapacity` when none does. Promote adds up the
+  requests of the source's pods that will run on the branch's node (all of
+  them, or the bootstrap node's for Galera) and fails before the restore
+  point if they don't fit, and again before the source stops: a promotion
+  whose pods can't be scheduled leaves the source down, its primary serving
+  the branch's data with the branch's credentials. During a swap,
+  `Unschedulable` pods are reported in the operation's message. Measured on
+  LKE before the check: a 51.5 GB promote waited 9m53s with the instance
+  down until another instance was deleted.
 - **Galera** rollback and promote restart the cluster from one node: the
-  restore point's primary, or the node given the branch. The others get
-  empty volumes and copy its data (SST) when they join. Swapped-in volumes
+  restore point's primary, or for promote the node already on the branch's
+  node (the primary if none is), so that only that node moves. The others
+  get empty volumes, made on the node of the volume each replaces, and copy
+  its data (SST) when they join. Swapped-in volumes
   look like a crash of every node (`seqno: -1`, no node safe to bootstrap),
   and with every node's `gvwstate.dat` Galera re-forms the cluster on its
   own (`pc.recovery`) with an unknown state: the nodes record position
@@ -801,6 +822,8 @@ The plugin acts on the cluster it runs in, so requests for another
 | Crash or timeout between `CREATE DATABASE` and the status update | the next reconcile finds the database with the branch's comment, or without a comment once `createStartedAt` is set, and adopts it; deleting the Branch drops a database that has its comment |
 | Branch database dropped by hand | `Failed`, `DatabaseMissing`; deleting the `Branch` then succeeds |
 | Snapshot branch Instance not converged (its `Ready` condition isn't `True`, or `status.observedGeneration` is behind) | `Pending`, `InProgress`, with the `Ready` condition's message and reason |
+| Node-local storage and no snapshot candidate's node has room for the branch (MariaDB) | `Pending`, `InsufficientCapacity`, before anything is changed; retried |
+| Promote whose pods wouldn't fit on the branch's node (MariaDB) | Operation `Failed`, `InsufficientCapacity`, before the restore point, or before the source stops; nothing changed |
 | Snapshot branch Instance `Stalled` (OpenEverest says only a person can fix it) | `Failed`, `InstanceStalled`, retried: the branch becomes `Ready` if the Instance recovers. During an operation (MariaDB's root password rotation after a swap) it stays pending instead, because a failed operation is final and the swap is already done |
 
 ## Roadmap
@@ -809,8 +832,9 @@ The plugin acts on the cluster it runs in, so requests for another
 2. `Snapshot` on ZFS LocalPV (done): the provider accepts a VolumeSnapshot
    as an Instance's data source; the plugin snapshots the standby (or
    primary) after a checkpoint, creates the branch Instance, and deletes
-   both in order. Next: branch expiry, since branches pin the source's
-   space, and resource overrides for branch instances.
+   both in order, and resource overrides for branch instances
+   (`spec.resources`). Next: branch expiry, since branches pin the
+   source's space.
 3. Preflight hints: copy-on-write storage (the volume's file system or
    storage class).
 4. `Clone` for Percona PostgreSQL.

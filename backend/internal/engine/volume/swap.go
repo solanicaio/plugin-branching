@@ -46,8 +46,10 @@ type Workload interface {
 // Swap replaces a PVC.
 type Swap struct {
 	PVC string
-	// Snapshot to make the new volume from; empty deletes the volume, for
-	// the operator to rebuild the instance.
+	// Snapshot to make the new volume from; empty gives the instance an
+	// empty volume, for the operator to rebuild it, on the old volume's node
+	// when the storage chose one: the instance keeps its place, so a cluster
+	// stays spread over its nodes.
 	Snapshot string
 }
 
@@ -59,6 +61,8 @@ type pvcTemplate struct {
 	StorageClass    *string                             `json:"storageClass"`
 	AccessModes     []corev1.PersistentVolumeAccessMode `json:"accessModes"`
 	Resources       corev1.VolumeResourceRequirements   `json:"resources"`
+	// SelectedNode is the node of the old volume, on node-local storage.
+	SelectedNode string `json:"selectedNode,omitempty"`
 }
 
 // SwapVolumes stops the workload, replaces the volumes and starts it again,
@@ -134,10 +138,8 @@ func (k *Kit) SwapVolumes(ctx context.Context, w Workload, swaps []Swap, p *engi
 			}
 			return engine.Pending(engine.ReasonInProgress, "replacing the volume of %s", sw.PVC)
 		}
-		if sw.Snapshot != "" {
-			if err := k.createPVCFromSnapshot(ctx, w.Namespace(), sw.PVC, sw.Snapshot, p.Get(step+".pvc."+sw.PVC)); err != nil {
-				return err
-			}
+		if err := k.createPVC(ctx, w.Namespace(), sw.PVC, sw.Snapshot, p.Get(step+".pvc."+sw.PVC)); err != nil {
+			return err
 		}
 		if err := p.Finish(ctx, key); err != nil {
 			return err
@@ -171,6 +173,10 @@ func (k *Kit) pvcTemplate(ctx context.Context, w Workload, name string) (string,
 		}
 		return "", fmt.Errorf("get PVC %q: %w", name, err)
 	}
+	node, err := k.LocalNode(ctx, w.Namespace(), name)
+	if err != nil {
+		return "", err
+	}
 	annotations := map[string]string{}
 	for key, v := range pvc.Annotations {
 		if w.KeepAnnotation(key) {
@@ -184,19 +190,38 @@ func (k *Kit) pvcTemplate(ctx context.Context, w Workload, name string) (string,
 		StorageClass:    pvc.Spec.StorageClassName,
 		AccessModes:     pvc.Spec.AccessModes,
 		Resources:       pvc.Spec.Resources,
+		SelectedNode:    node,
 	})
 	return string(tmpl), err
 }
 
-func (k *Kit) createPVCFromSnapshot(ctx context.Context, namespace, name, snapshot, rawTemplate string) error {
+// createPVC makes the new PVC of a swap: from the snapshot, or empty on the
+// old volume's node. An empty volume without a node is left to the
+// operator, which makes it from its template.
+func (k *Kit) createPVC(ctx context.Context, namespace, name, snapshot, rawTemplate string) error {
 	var tmpl pvcTemplate
 	if err := json.Unmarshal([]byte(rawTemplate), &tmpl); err != nil {
 		return fmt.Errorf("PVC template of %s: %w", name, err)
 	}
+	if snapshot == "" && tmpl.SelectedNode == "" {
+		return nil
+	}
 	if tmpl.Annotations == nil {
 		tmpl.Annotations = map[string]string{}
 	}
-	tmpl.Annotations[RestoredFromAnnotation] = snapshot
+	var dataSource *corev1.TypedLocalObjectReference
+	if snapshot != "" {
+		tmpl.Annotations[RestoredFromAnnotation] = snapshot
+		dataSource = &corev1.TypedLocalObjectReference{
+			APIGroup: &SnapshotGVK.Group,
+			Kind:     SnapshotGVK.Kind,
+			Name:     snapshot,
+		}
+	} else {
+		// The storage provisions a volume with a selected node there, as
+		// if the scheduler had picked it.
+		tmpl.Annotations[selectedNodeAnnotation] = tmpl.SelectedNode
+	}
 	pvc := &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace:       namespace,
@@ -209,15 +234,11 @@ func (k *Kit) createPVCFromSnapshot(ctx context.Context, namespace, name, snapsh
 			StorageClassName: tmpl.StorageClass,
 			AccessModes:      tmpl.AccessModes,
 			Resources:        tmpl.Resources,
-			DataSource: &corev1.TypedLocalObjectReference{
-				APIGroup: &SnapshotGVK.Group,
-				Kind:     SnapshotGVK.Kind,
-				Name:     snapshot,
-			},
+			DataSource:       dataSource,
 		},
 	}
 	if err := k.Writer.Create(ctx, pvc); err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("create PVC %q from snapshot %q: %w", name, snapshot, err)
+		return fmt.Errorf("create PVC %q: %w", name, err)
 	}
 	return nil
 }

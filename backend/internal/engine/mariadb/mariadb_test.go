@@ -90,7 +90,9 @@ func newScheme(t *testing.T) *runtime.Scheme {
 
 func newHarness(t *testing.T, objs ...client.Object) *harness {
 	t.Helper()
-	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(objs...).Build()
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(objs...).
+		WithIndex(&corev1.Pod{}, "spec.nodeName", func(o client.Object) []string { return []string{o.(*corev1.Pod).Spec.NodeName} }).
+		Build()
 	h := &harness{t: t, client: c, primaryGTID: "0-10-30"}
 	clock := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	h.e = &Engine{

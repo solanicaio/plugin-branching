@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -71,6 +72,8 @@ type BranchSource struct {
 // +kubebuilder:validation:XValidation:rule="has(self.instanceName) == has(oldSelf.instanceName) && (!has(self.instanceName) || self.instanceName == oldSelf.instanceName)",message="instanceName is immutable"
 // +kubebuilder:validation:XValidation:rule="self.method != 'Clone' || (has(self.source) && has(self.source.database) && has(self.database))",message="the Clone method needs source.database and database"
 // +kubebuilder:validation:XValidation:rule="self.method != 'Snapshot' || has(self.instanceName)",message="the Snapshot method needs instanceName"
+// +kubebuilder:validation:XValidation:rule="has(self.resources) == has(oldSelf.resources) && (!has(self.resources) || self.resources == oldSelf.resources)",message="resources is immutable"
+// +kubebuilder:validation:XValidation:rule="self.method == 'Snapshot' || !has(self.resources)",message="resources is for the Snapshot method"
 type BranchSpec struct {
 	// InstanceRef is the Instance whose database is branched.
 	InstanceRef InstanceReference `json:"instanceRef"`
@@ -95,6 +98,13 @@ type BranchSpec struct {
 	// +kubebuilder:validation:Pattern=`^[a-z]([a-z0-9-]{0,48}[a-z0-9])?$`
 	// +optional
 	InstanceName string `json:"instanceName,omitempty"`
+	// Resources of the branch Instance's engine, for the Snapshot method, in
+	// place of the source's: a branch for a developer or an agent rarely
+	// needs production's. On node-local storage, such as ZFS LocalPV, the
+	// branch runs on its snapshot's node and needs room there. For MariaDB,
+	// a memory limit or request also sizes the InnoDB buffer pool.
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 	// SourceConnections tells what to do with sessions connected to the
 	// source, since PostgreSQL copies a database only while nobody else is
 	// connected to it. Terminate disconnects them for the duration of the
