@@ -73,6 +73,9 @@ spec:
     name: orders-db
   method: Snapshot
   instanceName: orders-db-pr-42    # the branch Instance, in the same namespace
+  # resources:                     # the source's by default; immutable
+  #   requests: {cpu: 250m, memory: 1Gi}
+  #   limits: {memory: 1Gi}
 ```
 
 - The plugin waits for a standby to replay what the primary had when the
@@ -80,6 +83,13 @@ spec:
   the Instance from the snapshot: one node, with the source's version,
   configuration, resources and storage, and credentials of its own. Without
   a standby it snapshots the primary.
+- `resources` gives the branch Instance's engine its own CPU and memory: a
+  branch for a developer or an agent rarely needs production's. MariaDB
+  branches given less memory get an InnoDB buffer pool of half of it.
+- On node-local storage, such as ZFS LocalPV, the branch runs on the node of
+  the volume it's copied from. MariaDB: the plugin snapshots a replica whose
+  node has room for the branch (the primary if none has), and otherwise
+  waits, with the `InsufficientCapacity` reason, before changing anything.
 - The branch Instance appears in OpenEverest like any other, and the tab
   links to it. Deleting the Branch deletes the Instance, then the snapshot.
 - PGDATA and WAL must be on one volume (no `walStorage`), and the
@@ -224,12 +234,16 @@ Galera), with these differences:
   databases again.
 - Promote gives every node of the source a clone of the branch: on storage
   that clones on the snapshot's node, such as ZFS LocalPV, they all run on
-  the branch's node, which needs room for them, until rolled back or
-  rebuilt.
+  the branch's node until rolled back or rebuilt. The plugin checks first
+  that the node has room for them, and fails the promotion
+  (`InsufficientCapacity`) before taking the restore point otherwise, and
+  again before stopping the source. A node of the source that can't be
+  scheduled during a swap is reported in the operation's message.
 - Galera: rollback and promote restart the cluster from one node, the
-  restore point's primary or the one given the branch; the other nodes get
-  empty volumes and copy its data (SST) as they join, so every node has the
-  same data. The plugin has the operator bootstrap from that node
+  restore point's primary or, for promote, the node on the branch's node
+  (the primary if none is); the other nodes get empty volumes on their own
+  nodes and copy its data (SST) as they join, so every node has the same
+  data and the cluster stays spread over its nodes. The plugin has the operator bootstrap from that node
   (`spec.galera.recovery.forceClusterBootstrapInPod`) and clears it once the
   operator reports Galera ready.
 - The Branches tab shows on MariaDB instances, with instance branches only.

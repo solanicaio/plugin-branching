@@ -114,6 +114,10 @@ const (
 	ReasonInstanceExists    = "InstanceExists"
 	ReasonInstanceMissing   = "InstanceMissing"
 	ReasonUnsupportedSource = "UnsupportedSource"
+	// ReasonInsufficientCapacity is a node that can't run what an
+	// operation would put on it: node-local storage pins a volume made from
+	// a snapshot to the snapshot's node.
+	ReasonInsufficientCapacity = "InsufficientCapacity"
 )
 
 // PendingError means the branch can't be made yet; the controller retries.
