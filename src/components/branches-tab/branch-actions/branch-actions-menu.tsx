@@ -9,23 +9,33 @@ export type BranchAction = 'reset' | 'promote' | 'delete';
 interface BranchActionsMenuProps {
   branch: Branch;
   canManage: boolean;
+  canResetPromote?: boolean;
   onAction: (action: BranchAction, branch: Branch) => void;
 }
 
 // Reset and promote need a ready branch; a promoted branch can only be deleted.
-export const availableActions = (branch: Branch, canManage: boolean): BranchAction[] => {
+export const availableActions = (
+  branch: Branch,
+  canManage: boolean,
+  canResetPromote = true
+): BranchAction[] => {
   if (!canManage || branch.deleting) {
     return [];
   }
   if (branch.phase === 'Ready') {
-    return ['reset', 'promote', 'delete'];
+    return canResetPromote ? ['reset', 'promote', 'delete'] : ['delete'];
   }
   return ['delete'];
 };
 
-export const BranchActionsMenu = ({ branch, canManage, onAction }: BranchActionsMenuProps) => {
+export const BranchActionsMenu = ({
+  branch,
+  canManage,
+  canResetPromote = true,
+  onAction,
+}: BranchActionsMenuProps) => {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const actions = availableActions(branch, canManage);
+  const actions = availableActions(branch, canManage, canResetPromote);
   return (
     <>
       <IconButton

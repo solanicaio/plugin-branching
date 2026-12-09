@@ -15,10 +15,10 @@ Two methods, both copy-on-write when the storage allows it:
 - **`Clone`**: a new database in the same instance, with PostgreSQL 18's
   `file_copy_method = clone`. On XFS, Btrfs or ZFS it takes milliseconds to
   seconds and no extra space, whatever the size of the source.
-- **`Snapshot`**: a new single-node instance of its own, started from a
-  volume snapshot of the source (a standby's when there is one). On OpenEBS
-  ZFS LocalPV it's ready in about 20–40 seconds, whatever the size, and
-  shares the data with the source until either writes.
+- **`Snapshot`**: a new instance of its own. Most engines start it from a
+  volume snapshot of the source; PEAT uses its native copy-on-write timeline.
+  On OpenEBS ZFS LocalPV the volume path is ready in about 20–40 seconds,
+  whatever the size, and shares the data with the source until either writes.
 
 See [docs/architecture.md](docs/architecture.md) for the design, the
 measurements and the trade-offs.
@@ -28,6 +28,7 @@ measurements and the trade-offs.
 | `provider-cloudnative-pg` | `Clone` (PostgreSQL 18+, CloudNativePG 1.30+); `Snapshot` (storage with a VolumeSnapshotClass, provider-cloudnative-pg v0.4.0+ for its `bootstrap.volumeSnapshot`) |
 | `provider-mariadb` (`mariadb`) | `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`); MariaDB has no in-instance database copy, so no `Clone`. See [MariaDB](#mariadb) |
 | `provider-mssql` (`mssql`) | `Snapshot` (storage with a VolumeSnapshotClass, provider-mssql v0.3.0+, which bundles mssql-operator v0.2.0); reset, restore points and rollback on standalone instances; no promote yet. See [SQL Server](#sql-server) |
+| `provider-peat` (`peat`) | `Snapshot` as a native PEAT timeline branch into a new OpenEverest Instance; copy-on-write with an independent endpoint and credentials. In-place reset, restore and restore-point operations are not currently exposed by PEAT's control API. See [PEAT](#peat) |
 
 ## Branch
 
@@ -103,6 +104,29 @@ spec:
 
 See [examples/branch.yaml](examples/branch.yaml) and
 [examples/branch-snapshot.yaml](examples/branch-snapshot.yaml).
+
+## PEAT
+
+For PEAT, a Snapshot branch is implemented by creating an OpenEverest child
+Instance with `parameters.parent` set to the source Instance. provider-peat
+maps this to PEAT `Database.spec.parent`, and PEAT creates an independent
+copy-on-write timeline with its own compute, endpoint and lifecycle.
+
+The child appears as a normal OpenEverest Instance. Writes after the branch
+point stay isolated: the source never receives the child's writes and the
+child never receives later source writes.
+
+Neon’s managed platform provides additional control-plane operations such as
+reset-from-parent, instant point-in-time restore with a backup branch, and
+snapshots. PEAT `release-2026-11-29.3` exposes copy-on-write `parent` and `at`
+when **creating** a Database, but does not currently expose an in-place reset or
+restore operation that preserves a child endpoint. The plugin therefore keeps
+reset, restore points, rollback and promote hidden for PEAT instead of
+simulating them as unsafe delete-and-recreate operations. The existing `at`
+provider parameter is the foundation for a future point-in-time branch UI.
+
+Deleting the Branch deletes the child Instance unless `deletionPolicy: Retain`
+is set.
 
 ## Storage and replicas
 

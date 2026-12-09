@@ -22,16 +22,18 @@ export const Messages = {
       'A single-node instance with its own resources and credentials, started from a snapshot of this instance’s volume.',
   },
   snapshotDetails: (details: Record<string, string>) =>
-    [
-      details.standby === 'true'
-        ? `Snapshots the replica ${details.snapshotSource}, after it has caught up, so the primary isn't touched.`
-        : details.galera === 'true'
-          ? `Snapshots the node ${details.snapshotSource}, after it has applied the cluster's writes.`
-          : `Snapshots the primary ${details.snapshotSource}${details.checkpoint === 'true' ? ' after a checkpoint' : ''}.`,
-      details.copyOnWrite === 'true'
-        ? 'The storage clones it without copying: ready in seconds, sharing the data until it diverges.'
-        : `The storage (${details.driver}) may copy the data: the branch takes as long as a copy.`,
-    ].join(' '),
+    details.timeline === 'true'
+      ? 'Creates a PEAT timeline branch: a separate writable instance in seconds, sharing stored pages until it diverges.'
+      : [
+          details.standby === 'true'
+            ? `Snapshots the replica ${details.snapshotSource}, after it has caught up, so the primary isn't touched.`
+            : details.galera === 'true'
+              ? `Snapshots the node ${details.snapshotSource}, after it has applied the cluster's writes.`
+              : `Snapshots the primary ${details.snapshotSource}${details.checkpoint === 'true' ? ' after a checkpoint' : ''}.`,
+          details.copyOnWrite === 'true'
+            ? 'The storage clones it without copying: ready in seconds, sharing the data until it diverges.'
+            : `The storage (${details.driver}) may copy the data: the branch takes as long as a copy.`,
+        ].join(' '),
   quotaCountsClones: (volumeSize?: string) =>
     `ZFS stores the branch's data once, but counts it against this instance's volume${volumeSize ? ` (${volumeSize})` : ''} as if it were copied, on the primary and its standbys. When the volume is full, PostgreSQL stops on all of them. ZFS volumes are thin, so a larger storage size costs no disk: size it for the databases and all their branches.`,
   instanceName: 'Branch instance name',

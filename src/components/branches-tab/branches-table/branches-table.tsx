@@ -72,10 +72,17 @@ interface BranchesTableProps {
   namespace: string;
   branches: Branch[];
   canManage: boolean;
+  canResetPromote?: boolean;
   onAction: (action: BranchAction, branch: Branch) => void;
 }
 
-export const BranchesTable = ({ namespace, branches, canManage, onAction }: BranchesTableProps) => (
+export const BranchesTable = ({
+  namespace,
+  branches,
+  canManage,
+  canResetPromote = true,
+  onAction,
+}: BranchesTableProps) => (
   <TableContainer component={Paper} variant="outlined">
     <Table size="small">
       <TableHead>
@@ -115,7 +122,12 @@ export const BranchesTable = ({ namespace, branches, canManage, onAction }: Bran
               </Tooltip>
             </TableCell>
             <TableCell align="right">
-              <BranchActionsMenu branch={b} canManage={canManage} onAction={onAction} />
+              <BranchActionsMenu
+                branch={b}
+                canManage={canManage}
+                canResetPromote={canResetPromote}
+                onAction={onAction}
+              />
             </TableCell>
           </TableRow>
         ))}
