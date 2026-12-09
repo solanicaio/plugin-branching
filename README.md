@@ -28,7 +28,7 @@ measurements and the trade-offs.
 | `provider-cloudnative-pg` | `Clone` (PostgreSQL 18+, CloudNativePG 1.30+); `Snapshot` (storage with a VolumeSnapshotClass, provider-cloudnative-pg v0.4.0+ for its `bootstrap.volumeSnapshot`) |
 | `provider-mariadb` (`mariadb`) | `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`); MariaDB has no in-instance database copy, so no `Clone`. See [MariaDB](#mariadb) |
 | `provider-mssql` (`mssql`) | `Snapshot` (storage with a VolumeSnapshotClass, provider-mssql v0.3.0+, which bundles mssql-operator v0.2.0); reset, restore points and rollback on standalone instances; no promote yet. See [SQL Server](#sql-server) |
-| `provider-peat` (`peat`) | `Snapshot` as a native PEAT timeline branch into a new OpenEverest Instance; copy-on-write with an independent endpoint and credentials. Reset, restore points, promote and rollback are not exposed. See [PEAT](#peat) |
+| `provider-peat` (`peat`) | `Snapshot` as a native PEAT timeline branch into a new OpenEverest Instance; copy-on-write with an independent endpoint and credentials. In-place reset, restore and restore-point operations are not currently exposed by PEAT's control API. See [PEAT](#peat) |
 
 ## Branch
 
@@ -114,10 +114,19 @@ copy-on-write timeline with its own compute, endpoint and lifecycle.
 
 The child appears as a normal OpenEverest Instance. Writes after the branch
 point stay isolated: the source never receives the child's writes and the
-child never receives later source writes. The plugin does not expose reset,
-restore points, rollback or promote for PEAT because those operations do not
-exist in PEAT's branch model. Deleting the Branch deletes the child Instance
-unless `deletionPolicy: Retain` is set.
+child never receives later source writes.
+
+Neon’s managed platform provides additional control-plane operations such as
+reset-from-parent, instant point-in-time restore with a backup branch, and
+snapshots. PEAT `release-2026-11-29.3` exposes copy-on-write `parent` and `at`
+when **creating** a Database, but does not currently expose an in-place reset or
+restore operation that preserves a child endpoint. The plugin therefore keeps
+reset, restore points, rollback and promote hidden for PEAT instead of
+simulating them as unsafe delete-and-recreate operations. The existing `at`
+provider parameter is the foundation for a future point-in-time branch UI.
+
+Deleting the Branch deletes the child Instance unless `deletionPolicy: Retain`
+is set.
 
 ## Storage and replicas
 
