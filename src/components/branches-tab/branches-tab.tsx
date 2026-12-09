@@ -67,6 +67,8 @@ export const BranchesTab = ({ namespace, instanceName }: BranchesTabProps) => {
   const methods = instance?.methods ?? [];
   const anySupported = methods.some((m) => m.supported);
   const cloneSupported = methods.some((m) => m.method === 'Clone' && m.supported);
+  const canResetPromote = methods.some((m) => m.supported && m.details?.operations !== 'false');
+  const canUseRestorePoints = methods.some((m) => m.supported && m.details?.restorePoints !== 'false');
   const canCreate = canManage && anySupported;
   const close = () => {
     mutations.forEach((m) => m.reset());
@@ -215,19 +217,24 @@ export const BranchesTab = ({ namespace, instanceName }: BranchesTabProps) => {
           namespace={namespace}
           branches={branches}
           canManage={canManage}
+          canResetPromote={canResetPromote}
           onAction={(kind, branch) => setDialog({ kind, branch })}
         />
       )}
-      <Divider />
-      <RestorePointsSection
-        restorePoints={restorePoints}
-        canManage={canManage}
-        canCreate={canCreate}
-        onCreate={() => setDialog({ kind: 'createRestorePoint' })}
-        onAction={(action, restorePoint) =>
-          setDialog({ kind: action === 'rollback' ? 'rollback' : 'deleteRestorePoint', restorePoint })
-        }
-      />
+      {canUseRestorePoints && (
+        <>
+          <Divider />
+          <RestorePointsSection
+            restorePoints={restorePoints}
+            canManage={canManage}
+            canCreate={canCreate}
+            onCreate={() => setDialog({ kind: 'createRestorePoint' })}
+            onAction={(action, restorePoint) =>
+              setDialog({ kind: action === 'rollback' ? 'rollback' : 'deleteRestorePoint', restorePoint })
+            }
+          />
+        </>
+      )}
       <OperationsList operations={operations} />
       {confirm()}
     </Stack>

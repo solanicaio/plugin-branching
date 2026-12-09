@@ -138,6 +138,23 @@ describe('CreateBranchDialog with the Snapshot method', () => {
     expect(onSubmit).toHaveBeenCalledWith({ name: 'pr-7', method: 'Snapshot', instanceName: 'orders-pr-7' });
   });
 
+  it('describes a PEAT timeline branch as copy-on-write', () => {
+    const methods: MethodInfo[] = [
+      { method: 'Snapshot', supported: true, details: { timeline: 'true', copyOnWrite: 'true' } },
+    ];
+    render(
+      <CreateBranchDialog
+        instanceName="orders"
+        databases={[]}
+        methods={methods}
+        isSubmitting={false}
+        onSubmit={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    expect(screen.getByText(/Creates a PEAT timeline branch/)).toBeTruthy();
+  });
+
   it('disables methods the instance does not support', () => {
     render(
       <CreateBranchDialog

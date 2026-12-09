@@ -21,6 +21,7 @@ describe('availableActions', () => {
     expect(availableActions({ ...branch, phase: 'Promoted' }, true)).toEqual(['delete']);
     expect(availableActions({ ...branch, phase: 'Resetting' }, true)).toEqual(['delete']);
     expect(availableActions(branch, false)).toEqual([]);
+    expect(availableActions(branch, true, false)).toEqual(['delete']);
   });
 });
 
