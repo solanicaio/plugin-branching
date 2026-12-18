@@ -21,7 +21,8 @@ describe('availableActions', () => {
     expect(availableActions({ ...branch, phase: 'Promoted' }, true)).toEqual(['delete']);
     expect(availableActions({ ...branch, phase: 'Resetting' }, true)).toEqual(['delete']);
     expect(availableActions(branch, false)).toEqual([]);
-    expect(availableActions(branch, true, false)).toEqual(['delete']);
+    expect(availableActions(branch, true, false, false)).toEqual(['delete']);
+    expect(availableActions(branch, true, true, false)).toEqual(['reset', 'delete']);
   });
 });
 
@@ -50,6 +51,19 @@ describe('CreateRestorePointDialog', () => {
     fireEvent.change(screen.getByLabelText(Messages.restorePoints.nameLabel), { target: { value: 'before-migration' } });
     fireEvent.click(screen.getByRole('button', { name: Messages.create }));
     expect(onSubmit).toHaveBeenCalledWith({ method: 'Clone', name: 'before-migration', database: 'app' });
+  });
+
+  it('names a PEAT timeline restore point honestly', () => {
+    render(
+      <CreateRestorePointDialog
+        methods={[{ method: 'Snapshot', supported: true, details: { timeline: 'true' } }]}
+        databases={databases}
+        isSubmitting={false}
+        onSubmit={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    expect(screen.getByLabelText('The whole instance (PEAT retained history)')).toBeTruthy();
   });
 });
 

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -173,7 +174,12 @@ func TestInfoAndDeleteOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	child.SetLabels(engine.BranchLabels(b.Name, string(b.UID)))
-	e, c := newEngine(t, source, child)
+	source.Object["status"].(map[string]any)["connectionSecretRef"] = map[string]any{"name": "orders-conn"}
+	sourceSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "orders-conn"},
+		Data:       map[string][]byte{"capabilities.repoint": []byte("true")},
+	}
+	e, c := newEngine(t, source, child, sourceSecret)
 
 	info, err := e.Info(context.Background(), engine.Target{Namespace: testNamespace, Instance: "orders"})
 	if err != nil {
@@ -181,7 +187,9 @@ func TestInfoAndDeleteOwnership(t *testing.T) {
 	}
 	if len(info.Methods) != 1 || !info.Methods[0].Supported ||
 		info.Methods[0].Details["copyOnWrite"] != "true" ||
-		info.Methods[0].Details["operations"] != "false" {
+		info.Methods[0].Details["operations"] != "true" ||
+		info.Methods[0].Details["promote"] != "false" ||
+		info.Methods[0].Details["restorePoints"] != "true" {
 		t.Fatalf("method info = %+v", info.Methods)
 	}
 
@@ -195,6 +203,164 @@ func TestInfoAndDeleteOwnership(t *testing.T) {
 		if found.GetDeletionTimestamp() == nil {
 			t.Fatal("owned branch Instance was not deleted")
 		}
+	}
+}
+
+func TestInfoHidesOperationsWithoutProviderCapability(t *testing.T) {
+	t.Parallel()
+
+	source := sourceInstance()
+	e, _ := newEngine(t, source)
+	info, err := e.Info(context.Background(), engine.Target{Namespace: testNamespace, Instance: "orders"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Methods[0].Details["operations"] != "false" ||
+		info.Methods[0].Details["restorePoints"] != "false" {
+		t.Fatalf("method info = %+v", info.Methods)
+	}
+}
+
+func TestResetAndRollbackRequests(t *testing.T) {
+	t.Parallel()
+
+	child, err := BranchInstance(sourceInstance(), "orders-dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child.SetLabels(engine.BranchLabels("orders-dev", "branch-uid"))
+	child.Object["status"] = map[string]any{
+		"observedGeneration":  int64(1),
+		"conditions":          []any{map[string]any{"type": "Ready", "status": "True"}},
+		"connectionSecretRef": map[string]any{"name": "orders-dev-conn"},
+	}
+	source := sourceInstance()
+	source.Object["status"].(map[string]any)["connectionSecretRef"] = map[string]any{"name": "orders-conn"}
+	source.Object["spec"].(map[string]any)["parameters"] = map[string]any{"reset": "old-reset"}
+	childSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "orders-dev-conn"},
+		Data:       map[string][]byte{"capabilities.repoint": []byte("true")},
+	}
+	sourceSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "orders-conn"},
+		Data:       map[string][]byte{"capabilities.repoint": []byte("true")},
+	}
+	e, c := newEngine(t, source, child, childSecret, sourceSecret)
+
+	p := &engine.Progress{Values: map[string]string{engine.ProgressID: "reset-uid"}}
+	_, err = e.Reset(
+		context.Background(),
+		engine.Target{Namespace: testNamespace, Instance: "orders"},
+		branch(),
+		p,
+	)
+	if !isPending(err) {
+		t.Fatalf("reset initial error = %v", err)
+	}
+	updated := &unstructured.Unstructured{}
+	updated.SetGroupVersionKind(engine.InstanceGVK)
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: "orders-dev"}, updated); err != nil {
+		t.Fatal(err)
+	}
+	reset, _, _ := unstructured.NestedString(updated.Object, "spec", "parameters", "reset")
+	if reset != "reset-uid" {
+		t.Fatalf("reset request = %q", reset)
+	}
+	childSecret.Data = map[string][]byte{
+		"capabilities.repoint": []byte("true"),
+		"repoint.request":      []byte("reset-uid"),
+		"repoint.state":        []byte("done"),
+	}
+	if err := c.Update(context.Background(), childSecret); err != nil {
+		t.Fatal(err)
+	}
+	result, err := e.Reset(
+		context.Background(),
+		engine.Target{Namespace: testNamespace, Instance: "orders"},
+		branch(),
+		p,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Instance != "orders-dev" || result.CopyMethod != "peat-timeline-reset" {
+		t.Fatalf("reset result = %+v", result)
+	}
+
+	rp := &v1alpha1.RestorePoint{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "before", UID: "rp-uid"},
+		Spec:       v1alpha1.RestorePointSpec{InstanceRef: v1alpha1.InstanceReference{Name: "orders"}, Method: v1alpha1.MethodSnapshot},
+		Status: v1alpha1.RestorePointStatus{
+			CreatedAt: &metav1.Time{Time: time.Date(2026, 12, 18, 8, 0, 0, 123, time.UTC)},
+		},
+	}
+	rollback := &engine.Progress{Values: map[string]string{engine.ProgressID: "rollback-uid"}}
+	err = e.Rollback(context.Background(), engine.Target{Namespace: testNamespace, Instance: "orders"}, rp, rollback)
+	if !isPending(err) {
+		t.Fatalf("rollback initial error = %v", err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: "orders"}, updated); err != nil {
+		t.Fatal(err)
+	}
+	restore, _, _ := unstructured.NestedMap(updated.Object, "spec", "parameters", "restore")
+	if _, found, _ := unstructured.NestedString(updated.Object, "spec", "parameters", "reset"); found {
+		t.Fatal("rollback left the old reset request")
+	}
+	if restore["id"] != "rollback-uid" ||
+		restore["source"] != "orders" ||
+		restore["at"] != "2026-12-18T08:00:00.000000123Z" {
+		t.Fatalf("restore request = %#v", restore)
+	}
+	sourceSecret.Data = map[string][]byte{
+		"capabilities.repoint": []byte("true"),
+		"repoint.request":      []byte("rollback-uid"),
+		"repoint.state":        []byte("done"),
+	}
+	if err := c.Update(context.Background(), sourceSecret); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Rollback(
+		context.Background(),
+		engine.Target{Namespace: testNamespace, Instance: "orders"},
+		rp,
+		rollback,
+	); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPeatRestorePointIsMetadataOnly(t *testing.T) {
+	t.Parallel()
+
+	source := sourceInstance()
+	source.Object["status"].(map[string]any)["connectionSecretRef"] = map[string]any{"name": "orders-conn"}
+	sourceSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "orders-conn"},
+		Data:       map[string][]byte{"capabilities.repoint": []byte("true")},
+	}
+	e, _ := newEngine(t, source, sourceSecret)
+	p := &engine.Progress{Values: map[string]string{engine.ProgressID: "rp-uid"}}
+	rp := &v1alpha1.RestorePoint{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "before", UID: "rp-uid"},
+		Spec:       v1alpha1.RestorePointSpec{InstanceRef: v1alpha1.InstanceReference{Name: "orders"}, Method: v1alpha1.MethodSnapshot},
+	}
+	result, err := e.CreateRestorePoint(
+		context.Background(),
+		engine.Target{Namespace: testNamespace, Instance: "orders"},
+		rp,
+		p,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.CreatedAt.IsZero() {
+		t.Fatal("restore point time is empty")
+	}
+	if err := e.DeleteRestorePoint(context.Background(), engine.Target{}, rp); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.CanPromote(context.Background(), engine.Target{}, branch()); err == nil {
+		t.Fatal("promote unexpectedly supported")
 	}
 }
 

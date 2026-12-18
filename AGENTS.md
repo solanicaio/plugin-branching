@@ -19,6 +19,7 @@ changing behavior, and update both when behavior changes.
 | `provider-cloudnative-pg` | `Snapshot` | a new 1-node Instance bootstrapped from a VolumeSnapshot of a caught-up standby (or the primary) | `cnpg/snapshot.go`, `snapshot_ops.go`, `volumes.go` |
 | `mariadb` (provider-mariadb) | `Snapshot` | same as above; replica picked via `MASTER_GTID_WAIT`, Galera via `wsrep_sync_wait` | `backend/internal/engine/mariadb` |
 | `mssql` (provider-mssql) | `Snapshot` | same as above; AG secondary picked once its `last_hardened_lsn` reaches the primary's; the mssql-operator fences and cleans up the copy. No promote, no AG restore points yet | `backend/internal/engine/mssql` |
+| `peat` (provider-peat) | `Snapshot` | a child OpenEverest Instance on a copy-on-write PEAT timeline, with native reset, restore-point and rollback requests; no promote | `backend/internal/engine/peat` |
 | — | `Backup` | planned: new Instance from `spec.dataSource` | — |
 
 - `engine.Engine` (create/observe/delete/info) and `engine.Operations`

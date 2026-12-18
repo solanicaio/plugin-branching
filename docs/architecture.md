@@ -95,7 +95,9 @@ Errors are either `*engine.PendingError` (retried: the cluster isn't ready,
 the role isn't applied yet, the source is busy) or `*engine.FailedError`
 (the branch can't be made as declared). Engines are keyed by provider and
 method: `provider-cloudnative-pg` × `Clone` and `Snapshot`,
-`provider-mariadb` × `Snapshot` and `provider-mssql` × `Snapshot`. `Clone` can be implemented for other
+`provider-mariadb` × `Snapshot`, `provider-mssql` × `Snapshot`, and
+`provider-peat` × `Snapshot`. PEAT's method uses native timelines and a
+separate OpenEverest Instance, not volume snapshots. `Clone` can be implemented for other
 PostgreSQL providers (Percona PostgreSQL) the same way, and
 `Snapshot`/`Backup` by creating an `Instance`.
 
@@ -495,6 +497,23 @@ implement them, behind an `Operations` interface next to `Engine`.
 - The API creates them (`POST /api/branches/{name}/reset` and so on), after
   checking the caller may change the instance whose data is replaced, with
   a dry-run `PATCH` through the Everest API as the caller.
+
+### PEAT: native history requests
+
+The PEAT engine creates a child `Instance` with `spec.parameters.parent`.
+Reset patches that child with a unique `parameters.reset` token. Rollback
+patches the target Instance with `parameters.restore.id`, its own name as
+`source`, and the restore point's RFC 3339 timestamp as `at`. Both operations
+poll the OpenEverest connection Secret for provider-published
+`repoint.request`, `repoint.state` and `repoint.message`; they do not call
+PEAT's control API directly.
+
+A PEAT restore point is deliberately metadata-only: its `createdAt` timestamp
+selects the retained native timeline. Creation and deletion do not copy or
+remove data, so their cost is independent of database size. PEAT still owns
+history retention and refuses points outside its available window. The
+engine implements `PromoteChecker` because PEAT refuses an arbitrary branch
+as an in-place restore source.
 
 ### Snapshot: swapping volumes
 
