@@ -222,6 +222,8 @@ func (e *Engine) Info(
 			"timeline":      "true",
 			"copyOnWrite":   "true",
 			"operations":    "false",
+			"reset":         "false",
+			"promote":       "false",
 			"restorePoints": "false",
 		},
 	}
@@ -232,6 +234,15 @@ func (e *Engine) Info(
 	if err := engine.InstanceReady(source); err != nil {
 		method.Reason = err.Error()
 		return engine.InstanceInfo{Methods: []engine.MethodInfo{method}}, nil
+	}
+	supported, err := e.supportsRepoint(ctx, source)
+	if err != nil {
+		return engine.InstanceInfo{}, err
+	}
+	if supported {
+		method.Details["operations"] = "true"
+		method.Details["reset"] = "true"
+		method.Details["restorePoints"] = "true"
 	}
 	method.Supported = true
 	return engine.InstanceInfo{Methods: []engine.MethodInfo{method}}, nil

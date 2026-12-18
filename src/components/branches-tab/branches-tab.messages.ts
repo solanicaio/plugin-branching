@@ -69,6 +69,8 @@ export const Messages = {
     title: (name: string) => `Reset branch ${name}?`,
     Snapshot: (instance: string, source: string) =>
       `Instance ${instance} gets a fresh copy of ${source} as of now; everything written to it is lost. It restarts (usually within a minute or two) and keeps its endpoint and credentials.`,
+    Timeline: (instance: string, source: string) =>
+      `Instance ${instance} is repointed to ${source}'s current PEAT timeline head; everything written on the branch since it was made is lost. Its endpoint and credentials stay the same.`,
     Clone: (database: string, source: string) =>
       `Database ${database} is copied again from ${source} as of now; everything written to it is lost. Its sessions are disconnected.`,
   },
@@ -83,6 +85,8 @@ export const Messages = {
     title: (name: string) => `Roll back to ${name}?`,
     Snapshot: (instance: string, at: string) =>
       `${instance} goes back to ${at}; everything written since is lost. It restarts (usually within a minute or two) and keeps its endpoint and credentials.`,
+    Timeline: (instance: string, at: string) =>
+      `${instance} is repointed within PEAT history to ${at}; everything written since is replaced. Its endpoint and credentials stay the same.`,
     Clone: (database: string, at: string) =>
       `Database ${database} goes back to ${at}; everything written to it since is lost. Its sessions are disconnected. The restore point stays, for another rollback.`,
   },

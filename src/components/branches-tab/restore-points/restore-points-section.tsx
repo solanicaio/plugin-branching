@@ -78,7 +78,11 @@ export const CreateRestorePointDialog = ({
                   value={m.method}
                   control={<Radio />}
                   disabled={!m.supported}
-                  label={M.methods[m.method]}
+                  label={
+                    m.details?.timeline === 'true'
+                      ? 'The whole instance (PEAT retained history)'
+                      : M.methods[m.method]
+                  }
                 />
               ))}
             </RadioGroup>

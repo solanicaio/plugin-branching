@@ -67,8 +67,14 @@ export const BranchesTab = ({ namespace, instanceName }: BranchesTabProps) => {
   const methods = instance?.methods ?? [];
   const anySupported = methods.some((m) => m.supported);
   const cloneSupported = methods.some((m) => m.method === 'Clone' && m.supported);
-  const canResetPromote = methods.some((m) => m.supported && m.details?.operations !== 'false');
+  const canReset = methods.some(
+    (m) => m.supported && m.details?.operations !== 'false' && m.details?.reset !== 'false'
+  );
+  const canPromote = methods.some(
+    (m) => m.supported && m.details?.operations !== 'false' && m.details?.promote !== 'false'
+  );
   const canUseRestorePoints = methods.some((m) => m.supported && m.details?.restorePoints !== 'false');
+  const nativeTimeline = methods.some((m) => m.supported && m.details?.timeline === 'true');
   const canCreate = canManage && anySupported;
   const close = () => {
     mutations.forEach((m) => m.reset());
@@ -86,7 +92,9 @@ export const BranchesTab = ({ namespace, instanceName }: BranchesTabProps) => {
           <ConfirmDialog
             title={Messages.reset.title(b.name)}
             body={
-              b.method === 'Snapshot'
+              nativeTimeline
+                ? Messages.reset.Timeline(b.instanceName ?? '', instanceName)
+                : b.method === 'Snapshot'
                 ? Messages.reset.Snapshot(b.instanceName ?? '', instanceName)
                 : Messages.reset.Clone(b.database ?? '', b.sourceDatabase ?? '')
             }
@@ -124,7 +132,13 @@ export const BranchesTab = ({ namespace, instanceName }: BranchesTabProps) => {
         return (
           <ConfirmDialog
             title={Messages.rollback.title(rp.name)}
-            body={rp.method === 'Clone' ? Messages.rollback.Clone(rp.database ?? '', at) : Messages.rollback.Snapshot(instanceName, at)}
+            body={
+              nativeTimeline
+                ? Messages.rollback.Timeline(instanceName, at)
+                : rp.method === 'Clone'
+                  ? Messages.rollback.Clone(rp.database ?? '', at)
+                  : Messages.rollback.Snapshot(instanceName, at)
+            }
             confirmLabel={Messages.actions.rollback}
             destructive
             isSubmitting={rollback.isPending}
@@ -217,7 +231,8 @@ export const BranchesTab = ({ namespace, instanceName }: BranchesTabProps) => {
           namespace={namespace}
           branches={branches}
           canManage={canManage}
-          canResetPromote={canResetPromote}
+          canReset={canReset}
+          canPromote={canPromote}
           onAction={(kind, branch) => setDialog({ kind, branch })}
         />
       )}

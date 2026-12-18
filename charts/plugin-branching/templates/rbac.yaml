@@ -68,7 +68,7 @@ rules:
   # deletes; the API first checks the caller may create them.
   - apiGroups: ["core.openeverest.io"]
     resources: ["instances"]
-    verbs: ["get", "create", "delete"]
+    verbs: ["get", "create", "patch", "delete"]
   # CloudNativePG: the Cluster gives the endpoint, CA and replicas, and owns
   # the branching role, a DatabaseRole the plugin declares per cluster.
   - apiGroups: ["postgresql.cnpg.io"]
