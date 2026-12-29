@@ -94,7 +94,8 @@ type Engine interface {
 Errors are either `*engine.PendingError` (retried: the cluster isn't ready,
 the role isn't applied yet, the source is busy) or `*engine.FailedError`
 (the branch can't be made as declared). Engines are keyed by provider and
-method: `provider-cloudnative-pg` × `Clone` and `Snapshot`,
+method: `cloudnative-pg` (and, until GA, its old name
+`provider-cloudnative-pg`) × `Clone` and `Snapshot`,
 `provider-mariadb` × `Snapshot`, `provider-mssql` × `Snapshot`, and
 `provider-peat` × `Snapshot`. PEAT's method uses native timelines and a
 separate OpenEverest Instance, not volume snapshots. `Clone` can be implemented for other
@@ -178,8 +179,10 @@ both with `deletionPolicy: Retain`. A Snapshot branch is deleted with its
 source Instance too, since its volume is a clone of the source's.
 
 The snapshot is named `<instanceName>-<hash of the Branch's UID>` and
-annotated `provider-cloudnative-pg.openeverest.io/bootstrap-instance:
-<instanceName>`. Everest authorizes an Instance's `spec.dataSource`, not its
+annotated `cloudnative-pg.providers.openeverest.io/bootstrap-instance:
+<instanceName>`, and until GA also with the
+`provider-cloudnative-pg.openeverest.io/bootstrap-instance` key that provider
+releases before openeverest/openeverest#4189 read. Everest authorizes an Instance's `spec.dataSource`, not its
 engine parameters, so the provider only starts an Instance from a snapshot
 annotated for it: users of the Everest API can't annotate snapshots, and
 can't guess the name of one to race the plugin for it.

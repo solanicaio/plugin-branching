@@ -23,7 +23,13 @@ var (
 
 // BootstrapInstanceAnnotation is provider-cloudnative-pg's authorization for
 // a VolumeSnapshot to start the Instance it names: Everest users can't set it.
-const BootstrapInstanceAnnotation = "provider-cloudnative-pg.openeverest.io/bootstrap-instance"
+const BootstrapInstanceAnnotation = "cloudnative-pg.providers.openeverest.io/bootstrap-instance"
+
+// LegacyBootstrapInstanceAnnotation is the same authorization as provider
+// releases before openeverest/openeverest#4189 read it; newer ones read only
+// BootstrapInstanceAnnotation. Branch snapshots carry both, so either release
+// starts the branch. It can be dropped after GA.
+const LegacyBootstrapInstanceAnnotation = "provider-cloudnative-pg.openeverest.io/bootstrap-instance"
 
 // SnapshotName names a branch's VolumeSnapshot.
 func SnapshotName(branch *v1alpha1.Branch) string { return engine.SnapshotName(branch) }
@@ -116,11 +122,14 @@ func (e *SnapshotEngine) Create(ctx context.Context, target engine.Target, branc
 // snapshot.
 func (e *SnapshotEngine) snapshot(ctx context.Context, target engine.Target, branch *v1alpha1.Branch, hooks engine.Hooks) error {
 	plan := sourceSnapshot{
-		name:        SnapshotName(branch),
-		labels:      branchLabels(branch.Name, string(branch.UID)),
-		annotations: map[string]string{BootstrapInstanceAnnotation: branch.Spec.InstanceName},
-		lsn:         branch.Status.TargetLSN,
-		source:      branch.Status.SnapshotSource,
+		name:   SnapshotName(branch),
+		labels: branchLabels(branch.Name, string(branch.UID)),
+		annotations: map[string]string{
+			BootstrapInstanceAnnotation:       branch.Spec.InstanceName,
+			LegacyBootstrapInstanceAnnotation: branch.Spec.InstanceName,
+		},
+		lsn:    branch.Status.TargetLSN,
+		source: branch.Status.SnapshotSource,
 		beforeChange: func(ctx context.Context) error {
 			return hooks.BeforeCreate(ctx)
 		},

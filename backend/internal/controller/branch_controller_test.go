@@ -21,7 +21,7 @@ import (
 
 const (
 	ns       = "team-a"
-	provider = "provider-cloudnative-pg"
+	provider = "cloudnative-pg"
 )
 
 type fakeEngine struct {

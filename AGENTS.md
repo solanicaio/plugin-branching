@@ -42,8 +42,10 @@ changing behavior, and update both when behavior changes.
 - When adding a provider, keep three lists in sync: the engine map in
   `backend/main.go`, `SUPPORTED_PROVIDERS` in `src/main.tsx`, and
   `plugin.extensionPoints[].providers` in
-  `charts/plugin-branching/values.yaml` (all list `provider-cloudnative-pg`,
-  `mariadb` and `mssql`).
+  `charts/plugin-branching/values.yaml` (all list `cloudnative-pg` and its
+  old name `provider-cloudnative-pg`, `mariadb`, `mssql` and `peat`). The
+  old CloudNativePG name, and its old bootstrap annotation, can be dropped
+  after GA (openeverest/openeverest#4189).
 - Galera rollback and promote swap one node's volume and give the others
   empty ones, with `forceClusterBootstrapInPod` set while stopped and
   cleared once `GaleraReady` (see `docs/architecture.md`, MariaDB): swapping
@@ -127,7 +129,9 @@ make dev-deploy       # remote cluster (current kubeconfig context), image via d
   reconcilers' `Reader` is the manager's API reader. A stale cached read
   once re-ran a finished promotion.
 - **Snapshots for bootstrap are annotated** for their target only:
-  `provider-cloudnative-pg.openeverest.io/bootstrap-instance`,
+  `cloudnative-pg.providers.openeverest.io/bootstrap-instance` (and, until
+  GA, `provider-cloudnative-pg.openeverest.io/bootstrap-instance`, which
+  provider releases before openeverest/openeverest#4189 read),
   `provider-mariadb.openeverest.io/bootstrap-instance` or
   `provider-mssql.openeverest.io/bootstrap-instance`. Providers refuse
   unannotated ones, so Everest API users can't bootstrap from arbitrary

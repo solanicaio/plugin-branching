@@ -26,6 +26,9 @@ plugin:
       label: Branches
       # Providers the backend has a branching engine for.
       providers:
+        - cloudnative-pg
+        # The name cloudnative-pg registered before it dropped the "provider-"
+        # prefix (openeverest/openeverest#4189). It can be dropped after GA.
         - provider-cloudnative-pg
         - mariadb
         - mssql
