@@ -1,4 +1,4 @@
-apiVersion: extensions.openeverest.io/v1alpha1
+apiVersion: extensions.openeverest.io/v1
 kind: Plugin
 metadata:
   # Cluster-scoped singleton keyed by the plugin id; must not follow the release name.
@@ -8,7 +8,7 @@ spec:
   description: {{ .Values.plugin.description | quote }}
   version: {{ .Chart.AppVersion | quote }}
   vendor: {{ .Values.plugin.vendor | quote }}
-  enabled: {{ .Values.plugin.enabled }}
+  state: {{ ternary "Enabled" "Disabled" .Values.plugin.enabled }}
   compatibleUiContractVersions: {{ .Values.plugin.compatibleUiContractVersions | quote }}
   backend:
     serviceRef:
@@ -19,16 +19,26 @@ spec:
     bundlePath: {{ .Values.plugin.bundlePath | quote }}
     extensionPoints:
       {{- toYaml .Values.plugin.extensionPoints | nindent 6 }}
-  permissions:
-    - verb: read
-      resource: instances
-    - verb: read-connection
-      resource: instances
-    # Snapshot branches are new instances, made and deleted for the user.
-    - verb: create
-      resource: instances
-    - verb: delete
-      resource: instances
-    # Reset, rollback and promote replace an instance's data.
-    - verb: update
-      resource: instances
+  access:
+    delegated:
+      # Core narrows the delegated user token it forwards to the backend to
+      # these permissions, within what the user may do.
+      permissions:
+        - verb: read
+          resource: instances
+        - verb: read-connection
+          resource: instances
+        # Snapshot branches are new instances, made and deleted for the user.
+        - verb: create
+          resource: instances
+        - verb: delete
+          resource: instances
+        # Creating an instance needs read on its provider and on the storage
+        # class its engine names, which a Snapshot branch copies.
+        - verb: read
+          resource: providers
+        - verb: read
+          resource: storage-classes
+        # Reset, rollback and promote replace an instance's data.
+        - verb: update
+          resource: instances

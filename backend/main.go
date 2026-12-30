@@ -161,6 +161,11 @@ func newManager(cfg *rest.Config) (ctrl.Manager, error) {
 
 func main() {
 	ctrl.SetLogger(zap.New())
+	// Where OpenEverest is (core.go); the plugin can't serve without it.
+	core, err := locateCore(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
 	cfg, err := kubeConfig()
 	if err != nil {
 		log.Fatalf("kubernetes config: %v", err)
@@ -197,7 +202,7 @@ func main() {
 	}
 
 	s := &server{
-		everest:    newEverestClient(everestAPIURL()),
+		everest:    newEverestClient(core),
 		k8sCluster: envOrDefault("K8S_CLUSTER", defaultK8sCluster),
 		kube:       mgr.GetClient(),
 		reader:     mgr.GetAPIReader(),

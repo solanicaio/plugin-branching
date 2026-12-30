@@ -16,6 +16,9 @@ spec:
         {{- include "plugin-branching.selectorLabels" . | nindent 8 }}
     spec:
       serviceAccountName: {{ include "plugin-branching.fullname" . }}
+      # OpenEverest is found through OPENEVEREST_URL, never through the
+      # variables Kubernetes injects for every Service in the namespace.
+      enableServiceLinks: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -39,15 +42,22 @@ spec:
           env:
             - name: PORT
               value: {{ .Values.service.port | quote }}
+            # OpenEverest's namespace when openeverest.namespace is empty, and
+            # where the default openeverest.url points.
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
             - name: K8S_CLUSTER
               value: {{ .Values.k8sCluster | quote }}
-            {{- if .Values.everestAPIURL }}
-            - name: EVEREST_API_URL
-              value: {{ .Values.everestAPIURL | quote }}
+            {{- /* dig: values reused from releases predating openeverest.* lack them. */}}
+            {{- with dig "openeverest" "url" "" .Values.AsMap }}
+            - name: OPENEVEREST_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with dig "openeverest" "namespace" "" .Values.AsMap }}
+            - name: OPENEVEREST_NAMESPACE
+              value: {{ . | quote }}
             {{- end }}
           livenessProbe:
             httpGet:

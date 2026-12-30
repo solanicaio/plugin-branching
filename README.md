@@ -358,9 +358,15 @@ NetworkPolicies must allow that.
 
 ## Installation
 
-Needs OpenEverest 2.0.0-alpha.1 or later, with providers built for it. The
-plugin waits for a branch Instance's `Ready` condition; the Instance phases
-of earlier previews are no longer read.
+Needs OpenEverest 2.0.0-rc.1 or later, with providers built for it: the
+Plugin is an `extensions.openeverest.io/v1` resource, the plugin reads and
+writes `core.openeverest.io/v1` Instances, and its backend reads the
+delegated user token from `OpenEverest-Delegated-Token`. The plugin waits for
+a branch Instance's `Ready` condition; the Instance phases of earlier
+previews are no longer read.
+
+Install it into the namespace OpenEverest runs in: `openeverest-system` on
+fresh installs, `everest-system` on installs migrated from v1.
 
 Released charts and images are on GHCR; see
 [Releases](https://github.com/solanicaio/plugin-branching/releases) for
@@ -369,11 +375,38 @@ versions:
 ```bash
 helm install plugin-branching \
   oci://ghcr.io/solanicaio/charts/plugin-branching \
-  --version <version> --namespace everest-system
+  --version <version> --namespace openeverest-system
 ```
 
 From a checkout, `helm install plugin-branching charts/plugin-branching
---namespace everest-system` installs the image of the chart's `appVersion`.
+--namespace openeverest-system` installs the image of the chart's
+`appVersion`. `make dev-deploy` and `make k3d-deploy` install into
+`OPENEVEREST_NAMESPACE`, `openeverest-system` unless you set it.
+
+### Finding OpenEverest
+
+The backend finds OpenEverest the way the [OpenEverest extension
+contract](https://github.com/openeverest/openeverest/blob/main/api/contract/ENVIRONMENT.md#extensions-finding-core)
+says every extension does (`backend/core.go`):
+
+| Variable | Chart value | Holds | When unset |
+|---|---|---|---|
+| `OPENEVEREST_URL` | `openeverest.url` | Base URL of the OpenEverest API server, scheme included | `http://openeverest-server.<namespace>.svc:8080`, OpenEverest's default Service in its namespace |
+| `OPENEVEREST_NAMESPACE` | `openeverest.namespace` | Namespace OpenEverest runs in | The plugin's own namespace (`POD_NAMESPACE`, from the downward API) |
+
+Plugin Hub sets both values when it installs the plugin. Installed by hand
+into the namespace OpenEverest runs in, the plugin needs neither. Anywhere
+else, set `openeverest.namespace`, and `openeverest.url` too when
+OpenEverest's Service has another name or port, or serves TLS. The backend
+exits at startup when it knows no namespace, and logs where it looked when it
+can't reach the API. It never reads the variables Kubernetes injects for
+other Services: the chart turns them off (`enableServiceLinks: false`).
+
+The backend calls the API as the signed-in user, with the delegated user token
+core's plugin proxy forwards in `OpenEverest-Delegated-Token`. The Plugin's
+`spec.access.delegated.permissions` bound that token: read, read-connection,
+create, update and delete on instances, and read on providers and
+storage-classes, which creating a Snapshot branch's Instance needs.
 
 Helm installs the CRDs from `crds/` but never upgrades them; on upgrades
 apply them first:

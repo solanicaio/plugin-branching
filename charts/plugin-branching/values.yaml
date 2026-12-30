@@ -35,10 +35,20 @@ plugin:
 # that cluster's instances.
 k8sCluster: main
 
-# Optional override for the Everest API URL. When empty the backend discovers
-# the everest Service via Kubernetes-injected env vars (same namespace), then
-# falls back to http://everest.everest-system.svc.cluster.local:8080.
-everestAPIURL: ""
+# Where OpenEverest core is (the extension contract's openeverest.* values,
+# mapped to OPENEVEREST_URL and OPENEVEREST_NAMESPACE). Plugin Hub sets both
+# when it installs the plugin. Left empty, the backend assumes OpenEverest runs
+# in this release's namespace, with its default Service. Install the plugin
+# into the namespace OpenEverest runs in (openeverest-system on fresh installs,
+# everest-system on installs migrated from v1), or set openeverest.namespace.
+#
+# Other keys may be added under openeverest later; the chart accepts them.
+openeverest:
+  # Base URL of OpenEverest's API server, scheme included. Empty:
+  # http://openeverest-server.<namespace>.svc:8080.
+  url: ""
+  # Namespace OpenEverest runs in. Empty: this release's namespace.
+  namespace: ""
 
 resources:
   limits:

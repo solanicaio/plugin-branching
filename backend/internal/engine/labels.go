@@ -11,7 +11,7 @@ import (
 )
 
 // InstanceGVK is OpenEverest's Instance.
-var InstanceGVK = schema.GroupVersionKind{Group: "core.openeverest.io", Version: "v1alpha1", Kind: "Instance"}
+var InstanceGVK = schema.GroupVersionKind{Group: "core.openeverest.io", Version: "v1", Kind: "Instance"}
 
 // Labels and annotations of the objects the plugin makes, whatever the provider.
 const (
