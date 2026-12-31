@@ -171,11 +171,15 @@ func main() {
 		log.Fatalf("controller manager: %v", err)
 	}
 	engines := map[engine.Key]engine.Engine{
-		{Provider: cnpg.ProviderName, Method: v1alpha1.MethodClone}:       cnpg.New(mgr.GetAPIReader(), mgr.GetClient()),
-		{Provider: cnpg.ProviderName, Method: v1alpha1.MethodSnapshot}:    cnpg.NewSnapshot(mgr.GetAPIReader(), mgr.GetClient()),
-		{Provider: mariadb.ProviderName, Method: v1alpha1.MethodSnapshot}: mariadb.NewSnapshot(mgr.GetAPIReader(), mgr.GetClient()),
-		{Provider: mssql.ProviderName, Method: v1alpha1.MethodSnapshot}:   mssql.NewSnapshot(mgr.GetAPIReader(), mgr.GetClient()),
-		{Provider: peat.ProviderName, Method: v1alpha1.MethodSnapshot}:    peat.NewSnapshot(mgr.GetAPIReader(), mgr.GetClient()),
+		{Provider: cnpg.ProviderName, Method: v1alpha1.MethodClone}:    cnpg.New(mgr.GetAPIReader(), mgr.GetClient()),
+		{Provider: cnpg.ProviderName, Method: v1alpha1.MethodSnapshot}: cnpg.NewSnapshot(mgr.GetAPIReader(), mgr.GetClient()),
+		// Until GA, also under the name the provider registered before
+		// openeverest/openeverest#4189.
+		{Provider: cnpg.LegacyProviderName, Method: v1alpha1.MethodClone}:    cnpg.New(mgr.GetAPIReader(), mgr.GetClient()),
+		{Provider: cnpg.LegacyProviderName, Method: v1alpha1.MethodSnapshot}: cnpg.NewSnapshot(mgr.GetAPIReader(), mgr.GetClient()),
+		{Provider: mariadb.ProviderName, Method: v1alpha1.MethodSnapshot}:    mariadb.NewSnapshot(mgr.GetAPIReader(), mgr.GetClient()),
+		{Provider: mssql.ProviderName, Method: v1alpha1.MethodSnapshot}:      mssql.NewSnapshot(mgr.GetAPIReader(), mgr.GetClient()),
+		{Provider: peat.ProviderName, Method: v1alpha1.MethodSnapshot}:       peat.NewSnapshot(mgr.GetAPIReader(), mgr.GetClient()),
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

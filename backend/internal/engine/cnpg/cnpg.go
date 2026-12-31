@@ -20,7 +20,12 @@ import (
 )
 
 // ProviderName is the Instance providerRef name the engine serves.
-const ProviderName = "provider-cloudnative-pg"
+const ProviderName = "cloudnative-pg"
+
+// LegacyProviderName is the name the provider registered before it dropped
+// the "provider-" prefix (openeverest/openeverest#4189). The engine serves
+// Instances of either name; this one can be dropped after GA.
+const LegacyProviderName = "provider-cloudnative-pg"
 
 const (
 	// minVersionNum is PostgreSQL 18, which has file_copy_method.

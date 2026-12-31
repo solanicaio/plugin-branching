@@ -23,7 +23,7 @@ import (
 	"github.com/solanicaio/plugin-branching/backend/internal/engine/cnpg"
 )
 
-const testProvider = "provider-cloudnative-pg"
+const testProvider = cnpg.ProviderName
 
 type fakeEngine struct{ engine.Engine }
 

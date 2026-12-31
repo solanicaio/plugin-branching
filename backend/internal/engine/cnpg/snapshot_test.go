@@ -214,8 +214,10 @@ func TestSnapshotCreate(t *testing.T) {
 	if pvc != standbyName || class != zfsClass || !madeFor(snap, "branch-uid") || h.branch.Status.VolumeSnapshot != SnapshotName(h.branch) {
 		t.Errorf("snapshot %v", snap.Object)
 	}
-	// Authorized for the branch instance only, under a name others can't guess.
-	if snap.GetAnnotations()[BootstrapInstanceAnnotation] != branchInst || snap.GetName() == branchInst || len(snap.GetOwnerReferences()) != 0 {
+	// Authorized for the branch instance only, under a name others can't guess,
+	// with the key both provider releases read until GA.
+	if snap.GetAnnotations()[BootstrapInstanceAnnotation] != branchInst || snap.GetAnnotations()[LegacyBootstrapInstanceAnnotation] != branchInst ||
+		snap.GetName() == branchInst || len(snap.GetOwnerReferences()) != 0 {
 		t.Errorf("snapshot metadata %v", snap.Object["metadata"])
 	}
 

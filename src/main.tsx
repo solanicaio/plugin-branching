@@ -7,7 +7,10 @@ import { Messages } from 'components/branches-tab/branches-tab.messages';
 const TAB_PATH = 'branches';
 // Providers the backend has a branching engine for; keep in sync with the
 // engines in backend/main.go and the chart's extensionPoints.
-const SUPPORTED_PROVIDERS = ['provider-cloudnative-pg', 'mariadb', 'mssql', 'peat'];
+// provider-cloudnative-pg is the name cloudnative-pg registered before it
+// dropped the "provider-" prefix (openeverest/openeverest#4189); it can be
+// dropped after GA.
+const SUPPORTED_PROVIDERS = ['cloudnative-pg', 'provider-cloudnative-pg', 'mariadb', 'mssql', 'peat'];
 
 const register: PluginRegisterFn = (api) => {
   const queryClient = new QueryClient();
