@@ -139,7 +139,9 @@ make dev-deploy       # remote cluster (current kubeconfig context), image via d
 - **Least privilege in PostgreSQL.** The plugin uses the `oe_branching`
   role, declared by a CNPG `DatabaseRole` `<cluster>-oe-branching`, with
   `CREATEDB`, `pg_signal_backend`, `pg_checkpoint` and membership in the
-  owners of branched databases.
+  owners of branched databases. It connects to its own empty database,
+  `oe_branching` (a CNPG `Database` with the same resource name), because
+  CNPG 1.31+ revokes `PUBLIC`'s `CONNECT` on `postgres`.
   - It never uses the superuser or the app owner, and never branches
     `postgres`, `template*`, or databases owned by superusers or operator
     roles.

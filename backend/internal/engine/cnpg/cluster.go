@@ -22,14 +22,19 @@ import (
 var (
 	ClusterGVK      = schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster"}
 	DatabaseRoleGVK = schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "DatabaseRole"}
+	DatabaseGVK     = schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Database"}
 )
 
 const (
 	postgresPort = "5432"
-	// The plugin connects to the maintenance database: CREATE DATABASE can't
-	// run connected to its template.
-	maintenanceDatabase = "postgres"
-	conditionReady      = "Ready"
+	// The branching role connects to a database of its own: CREATE DATABASE
+	// can't run connected to its template, and CloudNativePG 1.31 and later
+	// only let superusers and its own roles connect to postgres.
+	maintenanceDatabase = "oe_branching"
+	// defaultAppDatabase is where to read the catalog when the cluster
+	// declares no application database.
+	defaultAppDatabase = "postgres"
+	conditionReady     = "Ready"
 )
 
 // imageMajorVersion is the PostgreSQL major version in an image tag, as in
@@ -77,7 +82,7 @@ func clusterFrom(obj *unstructured.Unstructured) cluster {
 		namespace:   obj.GetNamespace(),
 		uid:         obj.GetUID(),
 		host:        fmt.Sprintf("%s-rw.%s.svc", obj.GetName(), obj.GetNamespace()),
-		appDatabase: maintenanceDatabase,
+		appDatabase: defaultAppDatabase,
 		instances:   1,
 	}
 	if n, ok, _ := unstructured.NestedInt64(obj.Object, "spec", "instances"); ok {

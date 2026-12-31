@@ -349,8 +349,10 @@ In the database the plugin uses neither the superuser nor the application
 owner: it declares a role, `oe_branching`, with a CloudNativePG
 `DatabaseRole` (`<cluster>-oe-branching`), with `CREATEDB`, membership in
 `pg_signal_backend` and in the owners of the databases it branches. Its
-password is generated into the Secret `<cluster>-oe-branching`. Databases
-owned by superusers or operator roles, and `postgres`, `template0` and
+password is generated into the Secret `<cluster>-oe-branching`. It connects to
+an empty database of its own, `oe_branching`, declared by a CloudNativePG
+`Database`: CloudNativePG 1.31 and later don't let it connect to `postgres`.
+Databases owned by superusers or operator roles, and `postgres`, `template0` and
 `template1`, can't be branched.
 
 The controller connects to the instance from the plugin's namespace, so

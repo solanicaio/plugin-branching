@@ -150,7 +150,7 @@ func (h *snapshotHarness) pvc(t *testing.T, name string) *corev1.PersistentVolum
 
 func TestSnapshotReset(t *testing.T) {
 	const branchInstance = "orders-feature-x"
-	objs := append([]client.Object{snapshotCluster(false), sourceInstance(), roleSecret(), appliedRole(checkpointRole, signalRole)}, storageObjects(true)...)
+	objs := append([]client.Object{snapshotCluster(false), sourceInstance(), roleSecret(), appliedRole(checkpointRole, signalRole), appliedDatabase()}, storageObjects(true)...)
 	objs = append(objs, namedCluster(branchInstance, branchInstance+"-1"))
 	objs = append(objs, instanceVolume(branchInstance, branchInstance+"-1")...)
 	h := newSnapshotHarness(t, objs...)
@@ -203,7 +203,7 @@ func TestSnapshotReset(t *testing.T) {
 
 func TestSnapshotRestorePointAndRollback(t *testing.T) {
 	primary, standby := instance+"-1", standbyName
-	objs := []client.Object{namedCluster(instance, primary, standby), sourceInstance(), roleSecret(), appliedRole(checkpointRole, signalRole)}
+	objs := []client.Object{namedCluster(instance, primary, standby), sourceInstance(), roleSecret(), appliedRole(checkpointRole, signalRole), appliedDatabase()}
 	objs = append(objs, storageObjects(true)[0]) // the storage class
 	vsc := storageObjects(true)[3]
 	objs = append(objs, vsc)
