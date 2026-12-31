@@ -119,7 +119,7 @@ func newTestServerWithAPI(t *testing.T, objs ...client.Object) (*server, client.
 	everest := httptest.NewServer(api)
 	t.Cleanup(everest.Close)
 	return &server{
-		everest:    newEverestClient(everest.URL),
+		everest:    newEverestClient(coreLocation{URL: everest.URL, URLFrom: openeverestURLEnv}),
 		k8sCluster: defaultK8sCluster,
 		kube:       kube,
 		reader:     kube,
@@ -134,7 +134,8 @@ func do(t *testing.T, s *server, method, path, token, body string) *httptest.Res
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+		// As core's plugin proxy forwards it.
+		req.Header.Set("OpenEverest-Delegated-Token", token)
 	}
 	rec := httptest.NewRecorder()
 	newMux(s).ServeHTTP(rec, req)

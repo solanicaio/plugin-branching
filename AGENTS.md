@@ -219,7 +219,9 @@ dev-deploy`. The notes below describe how it was set up.
     qualify for branching.
 - **Images.**
   - Everything in `everest-system` runs from `localhost:5000/...` images
-    pushed to the `dev-registry` (see `dev/registry.yaml`).
+    pushed to the `dev-registry` (see `dev/registry.yaml`). OpenEverest
+    runs there, so deploy with `make dev-deploy
+    OPENEVEREST_NAMESPACE=everest-system`.
   - Deployed tags: `plugin-branching:mdb-5`,
     `provider-cloudnative-pg:suspend-1`, `provider-mariadb:snap-6` and
     `openeverest:dev-1`.

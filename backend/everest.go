@@ -7,27 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
-	"os"
-	"strings"
 	"time"
 )
 
 const everestRequestTimeout = 10 * time.Second
-
-func everestAPIURL() string {
-	if v := os.Getenv("EVEREST_API_URL"); v != "" {
-		return strings.TrimRight(v, "/")
-	}
-	// Injected by Kubernetes when the plugin runs in the same namespace as the "everest" Service.
-	host := os.Getenv("EVEREST_SERVICE_HOST")
-	port := os.Getenv("EVEREST_SERVICE_PORT")
-	if host != "" && port != "" {
-		return fmt.Sprintf("http://%s:%s", host, port)
-	}
-	return "http://everest.everest-system.svc.cluster.local:8080"
-}
 
 // statusError carries an HTTP status to return to the caller.
 type statusError struct {
@@ -50,11 +36,21 @@ type instance struct {
 
 type everestClient struct {
 	baseURL string
-	http    *http.Client
+	// hint says where the plugin looked for the API, and what to set, for
+	// the log when the API can't be reached.
+	hint string
+	http *http.Client
 }
 
-func newEverestClient(baseURL string) *everestClient {
-	return &everestClient{baseURL: baseURL, http: &http.Client{Timeout: everestRequestTimeout}}
+func newEverestClient(core coreLocation) *everestClient {
+	return &everestClient{baseURL: core.URL, hint: core.urlHint(), http: &http.Client{Timeout: everestRequestTimeout}}
+}
+
+// unreachable logs why the API couldn't be reached, with where the plugin
+// looked, and returns the error for the caller.
+func (c *everestClient) unreachable(err error) error {
+	log.Printf("OpenEverest API: %v; %s", err, c.hint)
+	return &statusError{status: http.StatusBadGateway, message: "OpenEverest API unreachable"}
 }
 
 func (c *everestClient) instanceURL(ref instanceRef, suffix string) string {
@@ -75,7 +71,7 @@ func (c *everestClient) get(ctx context.Context, token, apiURL string) (*http.Re
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, &statusError{status: http.StatusBadGateway, message: "everest API unreachable"}
+		return nil, c.unreachable(err)
 	}
 	return resp, nil
 }
@@ -96,7 +92,7 @@ func (c *everestClient) getInstance(ctx context.Context, token string, ref insta
 		return nil, &statusError{status: resp.StatusCode, message: http.StatusText(resp.StatusCode)}
 	default:
 		_, _ = io.Copy(io.Discard, resp.Body)
-		return nil, &statusError{status: http.StatusBadGateway, message: fmt.Sprintf("everest API returned %d", resp.StatusCode)}
+		return nil, &statusError{status: http.StatusBadGateway, message: fmt.Sprintf("OpenEverest API returned %d", resp.StatusCode)}
 	}
 
 	body, err := io.ReadAll(resp.Body)
@@ -145,7 +141,7 @@ func (c *everestClient) dryRun(ctx context.Context, token, method, apiURL, conte
 	req.Header.Set("Content-Type", contentType)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return &statusError{status: http.StatusBadGateway, message: "everest API unreachable"}
+		return c.unreachable(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 300 {
@@ -160,7 +156,7 @@ func (c *everestClient) dryRun(ctx context.Context, token, method, apiURL, conte
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusUnprocessableEntity:
 		return &statusError{status: resp.StatusCode, message: cmp.Or(e.Message, http.StatusText(resp.StatusCode))}
 	default:
-		return &statusError{status: http.StatusBadGateway, message: fmt.Sprintf("everest API returned %d: %s", resp.StatusCode, e.Message)}
+		return &statusError{status: http.StatusBadGateway, message: fmt.Sprintf("OpenEverest API returned %d: %s", resp.StatusCode, e.Message)}
 	}
 }
 
@@ -183,6 +179,6 @@ func (c *everestClient) canManage(ctx context.Context, token string, ref instanc
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 		return false, nil
 	default:
-		return false, &statusError{status: http.StatusBadGateway, message: fmt.Sprintf("everest API returned %d", resp.StatusCode)}
+		return false, &statusError{status: http.StatusBadGateway, message: fmt.Sprintf("OpenEverest API returned %d", resp.StatusCode)}
 	}
 }

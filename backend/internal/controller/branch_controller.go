@@ -28,7 +28,7 @@ import (
 	"github.com/solanicaio/plugin-branching/backend/internal/engine"
 )
 
-var InstanceGVK = schema.GroupVersionKind{Group: "core.openeverest.io", Version: "v1alpha1", Kind: "Instance"}
+var InstanceGVK = schema.GroupVersionKind{Group: "core.openeverest.io", Version: "v1", Kind: "Instance"}
 
 const (
 	// Finalizer removes the branch before the Branch goes away.
