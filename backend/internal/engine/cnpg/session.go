@@ -70,7 +70,8 @@ FROM pg_catalog.pg_stat_activity a
 WHERE a.datname = $1 AND a.pid <> pg_backend_pid() AND a.backend_type = 'client backend'
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.oid = a.usesysid AND r.rolsuper)`
 
-// session is a connection to an instance's maintenance database.
+// session is a connection to an instance, to run catalog queries and
+// database-level commands.
 type session interface {
 	server(ctx context.Context) (serverInfo, error)
 	// databases lists the databases, or only name when it's set; with

@@ -151,7 +151,7 @@ func newSnapshotHarness(t *testing.T, objs ...client.Object) *snapshotHarness {
 }
 
 func readySnapshotHarness(t *testing.T, extra ...client.Object) *snapshotHarness {
-	objs := append([]client.Object{snapshotCluster(false), sourceInstance(), roleSecret(), appliedRole(checkpointRole, signalRole)}, storageObjects(true)...)
+	objs := append([]client.Object{snapshotCluster(false), sourceInstance(), roleSecret(), appliedRole(checkpointRole, signalRole), appliedDatabase()}, storageObjects(true)...)
 	return newSnapshotHarness(t, append(objs, extra...)...)
 }
 
@@ -261,7 +261,7 @@ func TestSnapshotCreate(t *testing.T) {
 func TestSnapshotCreateWithoutStandby(t *testing.T) {
 	cl := snapshotCluster(false)
 	_ = unstructured.SetNestedStringSlice(cl.Object, []string{instance + "-1"}, "status", "instancesStatus", "healthy")
-	objs := append([]client.Object{cl, sourceInstance(), roleSecret(), appliedRole(checkpointRole, signalRole)}, storageObjects(true)...)
+	objs := append([]client.Object{cl, sourceInstance(), roleSecret(), appliedRole(checkpointRole, signalRole), appliedDatabase()}, storageObjects(true)...)
 	objs = append(objs, &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: instance + "-1"},
 		Spec:       corev1.PersistentVolumeClaimSpec{StorageClassName: ptr.To(zfsClass)},
@@ -290,11 +290,11 @@ func TestSnapshotCreateRejects(t *testing.T) {
 		reason string
 	}{
 		"WAL on its own volume": {
-			objs:   append([]client.Object{snapshotCluster(true), sourceInstance(), roleSecret(), appliedRole(signalRole)}, storageObjects(true)...),
+			objs:   append([]client.Object{snapshotCluster(true), sourceInstance(), roleSecret(), appliedRole(signalRole), appliedDatabase()}, storageObjects(true)...),
 			reason: engine.ReasonUnsupportedSource,
 		},
 		"storage without snapshots": {
-			objs:   append([]client.Object{snapshotCluster(false), sourceInstance(), roleSecret(), appliedRole(signalRole)}, storageObjects(false)...),
+			objs:   append([]client.Object{snapshotCluster(false), sourceInstance(), roleSecret(), appliedRole(signalRole), appliedDatabase()}, storageObjects(false)...),
 			reason: engine.ReasonUnsupportedSource,
 		},
 		"instance name taken": {

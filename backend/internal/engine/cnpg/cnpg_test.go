@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,8 +19,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/solanicaio/plugin-branching/backend/api/v1alpha1"
@@ -176,7 +177,7 @@ func newScheme(t *testing.T) *runtime.Scheme {
 	if err := clientgoscheme.AddToScheme(s); err != nil {
 		t.Fatal(err)
 	}
-	for _, gvk := range []schema.GroupVersionKind{ClusterGVK, DatabaseRoleGVK} {
+	for _, gvk := range []schema.GroupVersionKind{ClusterGVK, DatabaseRoleGVK, DatabaseGVK} {
 		s.AddKnownTypeWithName(gvk, &unstructured.Unstructured{})
 		s.AddKnownTypeWithName(gvk.GroupVersion().WithKind(gvk.Kind+"List"), &unstructured.UnstructuredList{})
 	}
@@ -211,6 +212,13 @@ func appliedRole(memberships ...string) *unstructured.Unstructured {
 	_ = unstructured.SetNestedField(role.Object, true, "status", "applied")
 	_ = unstructured.SetNestedField(role.Object, int64(1), "status", "observedGeneration")
 	return role
+}
+
+// appliedDatabase is the role's database as the operator reports it once created.
+func appliedDatabase() *unstructured.Unstructured {
+	db := desiredDatabase(clusterFrom(clusterObj(1, true)))
+	_ = unstructured.SetNestedField(db.Object, true, "status", "applied")
+	return db
 }
 
 func roleSecret() *corev1.Secret {
@@ -250,7 +258,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 }
 
 func readyHarness(t *testing.T, instances int64) *harness {
-	return newHarness(t, clusterObj(instances, true), roleSecret(), appliedRole("app", checkpointRole, signalRole))
+	return newHarness(t, clusterObj(instances, true), roleSecret(), appliedRole("app", checkpointRole, signalRole), appliedDatabase())
 }
 
 func newBranch(sourceConnections string) *v1alpha1.Branch {
@@ -318,7 +326,7 @@ func TestCreateClonesAndTerminatesSourceSessions(t *testing.T) {
 	if got := h.session.comments["app_feature_x"]; got != CommentPrefix+"branch-uid" {
 		t.Errorf("comment %q", got)
 	}
-	if !slices.Equal(h.dialed, []string{roleName + "@postgres"}) {
+	if !slices.Equal(h.dialed, []string{roleName + "@oe_branching"}) {
 		t.Errorf("dialed %v", h.dialed)
 	}
 }
@@ -374,8 +382,47 @@ func TestCreateDeclaresRoleFirst(t *testing.T) {
 	}
 }
 
+func TestCreateWaitsForRoleDatabase(t *testing.T) {
+	h := newHarness(t, clusterObj(1, true), roleSecret(), appliedRole("app", checkpointRole, signalRole))
+	_, err := h.engine.Create(context.Background(), target, newBranch(""), engine.Hooks{})
+	wantPending(t, err, engine.ReasonNotReady)
+	key := client.ObjectKey{Namespace: ns, Name: instance + "-oe-branching"}
+	db := &unstructured.Unstructured{}
+	db.SetGroupVersionKind(DatabaseGVK)
+	if err := h.client.Get(context.Background(), key, db); err != nil {
+		t.Fatal(err)
+	}
+	name, _, _ := unstructured.NestedString(db.Object, "spec", "name")
+	owner, _, _ := unstructured.NestedString(db.Object, "spec", "owner")
+	if name != "oe_branching" || owner != roleName || len(db.GetOwnerReferences()) != 1 {
+		t.Errorf("unexpected Database %v", db.Object)
+	}
+
+	_ = unstructured.SetNestedField(db.Object, false, "status", "applied")
+	_ = unstructured.SetNestedField(db.Object, "owner doesn't exist", "status", "message")
+	if err := h.client.Update(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.engine.Create(context.Background(), target, newBranch(""), engine.Hooks{})
+	wantPending(t, err, engine.ReasonNotReady)
+	if !strings.Contains(err.Error(), "owner doesn't exist") {
+		t.Errorf("error %q doesn't carry the operator's message", err)
+	}
+	if len(h.dialed) != 0 {
+		t.Errorf("dialed %v before the database was created", h.dialed)
+	}
+
+	_ = unstructured.SetNestedField(db.Object, true, "status", "applied")
+	if err := h.client.Update(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.engine.Create(context.Background(), target, newBranch(""), engine.Hooks{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCreateGrantsSourceOwner(t *testing.T) {
-	h := newHarness(t, clusterObj(1, true), roleSecret(), appliedRole(signalRole))
+	h := newHarness(t, clusterObj(1, true), roleSecret(), appliedRole(signalRole), appliedDatabase())
 	h.session.members = map[string]bool{}
 	_, err := h.engine.Create(context.Background(), target, newBranch(""), engine.Hooks{})
 	wantPending(t, err, engine.ReasonRoleNotApplied)
@@ -397,7 +444,7 @@ func TestCreateDropsMembershipsOfDroppedRoles(t *testing.T) {
 	// The operator can't apply a role whose memberships include a dropped role.
 	role := appliedRole("app", "gone", signalRole)
 	_ = unstructured.SetNestedField(role.Object, false, "status", "applied")
-	h := newHarness(t, clusterObj(1, true), roleSecret(), role)
+	h := newHarness(t, clusterObj(1, true), roleSecret(), role, appliedDatabase())
 	_, err := h.engine.Create(context.Background(), target, newBranch(""), engine.Hooks{})
 	wantPending(t, err, engine.ReasonRoleNotApplied)
 	got := &unstructured.Unstructured{}
@@ -417,7 +464,7 @@ func TestCreateDropsMembershipsOfDroppedRoles(t *testing.T) {
 func TestCreateWaitsForAppliedRole(t *testing.T) {
 	role := appliedRole("app", signalRole)
 	_ = unstructured.SetNestedField(role.Object, false, "status", "applied")
-	h := newHarness(t, clusterObj(1, true), roleSecret(), role)
+	h := newHarness(t, clusterObj(1, true), roleSecret(), role, appliedDatabase())
 	_, err := h.engine.Create(context.Background(), target, newBranch(""), engine.Hooks{})
 	wantPending(t, err, engine.ReasonRoleNotApplied)
 	if h.session.clones != 0 {

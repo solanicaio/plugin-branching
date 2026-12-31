@@ -31,7 +31,7 @@ const (
 	passwordChars  = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 )
 
-// roleObjectName names the role's DatabaseRole and password Secret.
+// roleObjectName names the role's DatabaseRole, Database and password Secret.
 func roleObjectName(c cluster) string {
 	return c.name + "-oe-branching"
 }
@@ -109,6 +109,31 @@ func (e *Engine) declareRole(ctx context.Context, c cluster) (*unstructured.Unst
 	return role, nil
 }
 
+// declareDatabase declares the database the branching role connects to, and
+// returns a PendingError until the operator has created it.
+func (e *Engine) declareDatabase(ctx context.Context, c cluster) error {
+	db := &unstructured.Unstructured{}
+	db.SetGroupVersionKind(DatabaseGVK)
+	err := e.reader.Get(ctx, client.ObjectKey{Namespace: c.namespace, Name: roleObjectName(c)}, db)
+	if apierrors.IsNotFound(err) {
+		if err := e.writer.Create(ctx, desiredDatabase(c)); err != nil {
+			return fmt.Errorf("create Database: %w", err)
+		}
+		return engine.Pending(engine.ReasonNotReady, "waiting for the operator to create the branching role's database")
+	}
+	if err != nil {
+		return fmt.Errorf("get Database: %w", err)
+	}
+	if applied, _, _ := unstructured.NestedBool(db.Object, "status", "applied"); !applied {
+		message, _, _ := unstructured.NestedString(db.Object, "status", "message")
+		if message == "" {
+			message = "waiting for the operator to create the branching role's database"
+		}
+		return engine.Pending(engine.ReasonNotReady, "%s", message)
+	}
+	return nil
+}
+
 // roleApplied reports whether the operator has applied the role's current
 // spec, and if not, why.
 func roleApplied(role *unstructured.Unstructured) (bool, string) {
@@ -184,6 +209,23 @@ func desiredRole(c cluster, memberships []string) *unstructured.Unstructured {
 	role.SetLabels(map[string]string{ManagedByLabel: managedBy})
 	role.SetOwnerReferences([]metav1.OwnerReference{c.ownerReference()})
 	return role
+}
+
+func desiredDatabase(c cluster) *unstructured.Unstructured {
+	db := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{
+			"cluster":               map[string]any{"name": c.name},
+			"name":                  maintenanceDatabase,
+			"owner":                 roleName,
+			"databaseReclaimPolicy": "delete",
+		},
+	}}
+	db.SetGroupVersionKind(DatabaseGVK)
+	db.SetName(roleObjectName(c))
+	db.SetNamespace(c.namespace)
+	db.SetLabels(map[string]string{ManagedByLabel: managedBy})
+	db.SetOwnerReferences([]metav1.OwnerReference{c.ownerReference()})
+	return db
 }
 
 func toAny(s []string) []any {

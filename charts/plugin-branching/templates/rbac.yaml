@@ -70,13 +70,17 @@ rules:
     resources: ["instances"]
     verbs: ["get", "create", "patch", "delete"]
   # CloudNativePG: the Cluster gives the endpoint, CA and replicas, and owns
-  # the branching role, a DatabaseRole the plugin declares per cluster.
+  # the branching role and the database it connects to, a DatabaseRole and a
+  # Database the plugin declares per cluster.
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters"]
     verbs: ["get", "patch"]
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["databaseroles"]
     verbs: ["get", "create", "patch"]
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["databases"]
+    verbs: ["get", "create"]
   # mariadb-operator has no hibernation yet: the plugin pauses a MariaDB
   # (spec.suspend) and scales its StatefulSet to 0 to replace its PVCs.
   - apiGroups: ["k8s.mariadb.com"]

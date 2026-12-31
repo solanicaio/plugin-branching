@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
@@ -150,7 +151,7 @@ func (h *snapshotHarness) pvc(t *testing.T, name string) *corev1.PersistentVolum
 
 func TestSnapshotReset(t *testing.T) {
 	const branchInstance = "orders-feature-x"
-	objs := append([]client.Object{snapshotCluster(false), sourceInstance(), roleSecret(), appliedRole(checkpointRole, signalRole)}, storageObjects(true)...)
+	objs := append([]client.Object{snapshotCluster(false), sourceInstance(), roleSecret(), appliedRole(checkpointRole, signalRole), appliedDatabase()}, storageObjects(true)...)
 	objs = append(objs, namedCluster(branchInstance, branchInstance+"-1"))
 	objs = append(objs, instanceVolume(branchInstance, branchInstance+"-1")...)
 	h := newSnapshotHarness(t, objs...)
@@ -203,7 +204,7 @@ func TestSnapshotReset(t *testing.T) {
 
 func TestSnapshotRestorePointAndRollback(t *testing.T) {
 	primary, standby := instance+"-1", standbyName
-	objs := []client.Object{namedCluster(instance, primary, standby), sourceInstance(), roleSecret(), appliedRole(checkpointRole, signalRole)}
+	objs := []client.Object{namedCluster(instance, primary, standby), sourceInstance(), roleSecret(), appliedRole(checkpointRole, signalRole), appliedDatabase()}
 	objs = append(objs, storageObjects(true)[0]) // the storage class
 	vsc := storageObjects(true)[3]
 	objs = append(objs, vsc)
@@ -304,6 +305,39 @@ func TestSnapshotRestorePointAndRollback(t *testing.T) {
 	_ = h.client.Get(context.Background(), client.ObjectKey{Name: "pv-" + primary}, &pv)
 	if pv.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimDelete {
 		t.Errorf("old volume still retained")
+	}
+}
+
+// CloudNativePG joins a standby only on a volume it made: a PVC the plugin
+// makes with the old one's annotations passes for an initialized one.
+func TestSwapLeavesRebuiltStandbysToTheOperator(t *testing.T) {
+	primary, standby := instance+"-1", standbyName
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1", Labels: map[string]string{corev1.LabelHostname: "n1"}}}
+	objs := []client.Object{node, namedCluster(instance, primary, standby)}
+	for _, inst := range []string{primary, standby} {
+		volume := instanceVolume(instance, inst)
+		volume[0].(*corev1.PersistentVolume).Spec.NodeAffinity = &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{
+			NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{
+				{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"n1"}},
+			}}},
+		}}
+		objs = append(objs, volume...)
+	}
+	h := newSnapshotHarness(t, objs...)
+	c, err := h.engine.cluster(context.Background(), engine.Target{Namespace: ns, Instance: instance})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &engine.Progress{Values: map[string]string{}}
+	h.run(t, instance, []string{primary, standby}, func() error {
+		return h.engine.swapVolumes(context.Background(), c, primarySwaps(c, "snap"), p, "swap")
+	})
+	if pvc := h.pvc(t, primary); pvc.Spec.DataSource == nil || pvc.Spec.DataSource.Name != "snap" {
+		t.Errorf("primary's PVC %+v", pvc.Spec)
+	}
+	var pvc corev1.PersistentVolumeClaim
+	if err := h.client.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: standby}, &pvc); !apierrors.IsNotFound(err) {
+		t.Errorf("standby's PVC %+v, error %v; want none", pvc.ObjectMeta, err)
 	}
 }
 

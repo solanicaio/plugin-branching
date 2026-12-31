@@ -5,9 +5,7 @@ metadata:
   namespace: branching-test
 spec:
   providerRef:
-    # The name released providers register. Releases with
-    # openeverest/openeverest#4189 register cloudnative-pg instead.
-    name: provider-cloudnative-pg
+    name: cloudnative-pg
   version: "18.6"
   components:
     engine:

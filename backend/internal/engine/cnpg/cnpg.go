@@ -42,7 +42,7 @@ const (
 var errClusterNotFound = errors.New("PostgreSQL cluster not found")
 
 // systemDatabases can't be branched.
-var systemDatabases = map[string]bool{"postgres": true, "template0": true, "template1": true}
+var systemDatabases = map[string]bool{"postgres": true, "template0": true, "template1": true, maintenanceDatabase: true}
 
 // Engine makes branches of CloudNativePG databases.
 type Engine struct {
@@ -91,9 +91,14 @@ func branchable(d dbInfo) string {
 	return ""
 }
 
+// dialBranching connects to the primary as the branching role, once its
+// database exists.
 func (e *Engine) dialBranching(ctx context.Context, c cluster) (session, error) {
 	password, err := e.roleCredentials(ctx, c)
 	if err != nil {
+		return nil, err
+	}
+	if err := e.declareDatabase(ctx, c); err != nil {
 		return nil, err
 	}
 	s, err := e.dial(ctx, c, maintenanceDatabase, roleName, password)

@@ -218,7 +218,8 @@ session: the instance needs no restart and no configuration change.
    persisted before changing anything and never cleared, so that a retry
    after a crash or a timeout recognizes its own database.
 4. Connect to the primary (`<cluster>-rw`, TLS verified against the
-   cluster's CA) as the branching role, to the `postgres` database, and run:
+   cluster's CA) as the branching role, to its own `oe_branching` database,
+   and run:
 
    ```sql
    SET file_copy_method = clone;
@@ -341,6 +342,10 @@ spec:
 - The plugin generates the password into a Secret labeled `cnpg.io/reload`.
   The `DatabaseRole` and the Secret are owned by the `Cluster`, so they go
   away with it.
+- The role connects to an empty database it owns, `oe_branching`, declared by
+  a CloudNativePG `Database` also named `<cluster>-oe-branching`. It can't use
+  the source, which `CREATE DATABASE` needs free of sessions, nor `postgres`:
+  CloudNativePG 1.31 and later revoke `PUBLIC`'s `CONNECT` on it.
 
 Being a member of a database's owner is owning that database: the plugin's
 access is limited to the databases users branched, and creating databases.

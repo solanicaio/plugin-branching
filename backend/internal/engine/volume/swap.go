@@ -51,6 +51,9 @@ type Swap struct {
 	// when the storage chose one: the instance keeps its place, so a cluster
 	// stays spread over its nodes.
 	Snapshot string
+	// OperatorMakesEmpty leaves an empty volume to the operator, for one that
+	// only initializes the volumes it made.
+	OperatorMakesEmpty bool
 }
 
 // pvcTemplate is what a replaced PVC keeps of the old one.
@@ -138,8 +141,10 @@ func (k *Kit) SwapVolumes(ctx context.Context, w Workload, swaps []Swap, p *engi
 			}
 			return engine.Pending(engine.ReasonInProgress, "replacing the volume of %s", sw.PVC)
 		}
-		if err := k.createPVC(ctx, w.Namespace(), sw.PVC, sw.Snapshot, p.Get(step+".pvc."+sw.PVC)); err != nil {
-			return err
+		if sw.Snapshot != "" || !sw.OperatorMakesEmpty {
+			if err := k.createPVC(ctx, w.Namespace(), sw.PVC, sw.Snapshot, p.Get(step+".pvc."+sw.PVC)); err != nil {
+				return err
+			}
 		}
 		if err := p.Finish(ctx, key); err != nil {
 			return err
