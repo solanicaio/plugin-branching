@@ -749,7 +749,7 @@ CSI hostpath driver: rollback 2m12s, promote 2m45s, undoing the promotion
 ([backend/internal/engine/mssql](../backend/internal/engine/mssql)), on the
 provider's `bootstrap.volumeSnapshot.name` parameter, which renders the
 mssql-operator's `spec.bootstrap.volumeSnapshot` and requires the snapshot to
-be annotated `provider-mssql.openeverest.io/bootstrap-instance`.
+be annotated `mssql.providers.openeverest.io/bootstrap-instance`.
 
 - **What to snapshot.** An Availability Group: a SYNCHRONIZED, connected
   secondary, once the `last_hardened_lsn` of each of its databases reaches
@@ -774,7 +774,7 @@ be annotated `provider-mssql.openeverest.io/bootstrap-instance`.
 - **SA password.** It travels with the data. The plugin records the
   operator's `<instance>-sa-applied` password with each snapshot
   (`<snapshot>-sa`, a Secret the VolumeSnapshot owns), gives it to a
-  branch as provider-mssql's `everest-secrets-<branch>-bootstrap`, and, for
+  branch as provider-mssql's `<branch>-credentials-bootstrap`, and, for
   a swap, sets it in `<instance>-sa-applied` while the instance is paused.
   The operator logs in with it and switches SA to the instance's own.
 - **The branch** is a standalone Instance in the Developer edition with the

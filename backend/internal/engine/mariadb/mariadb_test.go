@@ -375,7 +375,7 @@ func TestCreateFromACaughtUpReplica(t *testing.T) {
 	}
 	// The branch started with the password its data holds, marked for
 	// provider-mariadb to replace, which it did.
-	if root := h.secret(rootSecretName("shop-feature-x")); string(root.Data[rootPasswordKey]) != "rotated" || !engine.MadeFor(root, "branch-uid") {
+	if root := h.secret("shop-feature-x-credentials-root"); string(root.Data[rootPasswordKey]) != "rotated" || !engine.MadeFor(root, "branch-uid") {
 		t.Errorf("branch root Secret %s %v %v", root.Data[rootPasswordKey], root.Annotations, root.Labels)
 	}
 	inst := h.get(engine.InstanceGVK, "shop-feature-x")

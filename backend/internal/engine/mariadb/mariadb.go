@@ -52,7 +52,7 @@ const (
 )
 
 // rootSecretName is provider-mariadb's Secret of an Instance's root password.
-func rootSecretName(inst string) string { return "everest-secrets-" + inst + "-root" }
+func rootSecretName(inst string) string { return inst + "-credentials-root" }
 
 // internalSecretName is mariadb-operator's copy of the root password it
 // connects with.
