@@ -37,12 +37,14 @@ func (e *Engine) kit() *volume.Kit {
 }
 
 // swapVolumes hibernates the cluster, replaces the volumes and wakes it up.
+// Rebuilt instances' volumes are left to CloudNativePG: it takes a PVC with the
+// old one's annotations for an initialized one, and never joins the standby.
 // CloudNativePG sets the application owner's password from its Secret when
 // the instances start.
 func (e *Engine) swapVolumes(ctx context.Context, c cluster, swaps []volumeSwap, p *engine.Progress, step string) error {
 	out := make([]volume.Swap, 0, len(swaps))
 	for _, sw := range swaps {
-		out = append(out, volume.Swap{PVC: sw.instance, Snapshot: sw.snapshot})
+		out = append(out, volume.Swap{PVC: sw.instance, Snapshot: sw.snapshot, OperatorMakesEmpty: true})
 	}
 	return e.kit().SwapVolumes(ctx, &hibernated{e: e, c: c}, out, p, step)
 }
