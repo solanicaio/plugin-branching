@@ -4,3 +4,7 @@ description: OpenEverest plugin for branching databases on the fly
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
+annotations:
+  # The OpenEverest release this plugin is built and tested against, which
+  # Plugin Hub checks before installing it.
+  openeverest.io/contract-version: 2.0.0-rc.1

@@ -415,6 +415,14 @@ apply them first:
 kubectl apply --server-side --force-conflicts -f charts/plugin-branching/crds
 ```
 
+### Moving to a new OpenEverest release
+
+The chart is stamped with the OpenEverest release the plugin is built against:
+`openeverest.io/contract-version` in `charts/plugin-branching/Chart.yaml`,
+which the chart also writes on the `Plugin`. Test the plugin on the new
+release, then update the stamp. For a patch release, keep the stamp of its
+minor release.
+
 ### Releasing
 
 Push a `vX.Y.Z` tag (`vX.Y.Z-<suffix>` for a prerelease). The

@@ -50,6 +50,12 @@ openeverest:
   # Namespace OpenEverest runs in. Empty: this release's namespace.
   namespace: ""
 
+compatibility:
+  acknowledge:
+    # OpenEverest release to run this plugin on although it was not built for
+    # it. Plugin Hub sets it when you confirm installing an incompatible release.
+    coreVersion: ""
+
 resources:
   limits:
     cpu: 200m
