@@ -313,7 +313,7 @@ func TestCreateFromStandalone(t *testing.T) {
 	if pvcSrc, _, _ := unstructured.NestedString(snap.Object, "spec", "source", "persistentVolumeClaimName"); pvcSrc != "mssql-data-src-0" {
 		t.Errorf("snapshot of %q", pvcSrc)
 	}
-	if snap.GetAnnotations()[BootstrapInstanceAnnotation] != "src-feature" || !engine.MadeFor(snap, "branch-uid") {
+	if snap.GetAnnotations()["mssql.providers.openeverest.io/bootstrap-instance"] != "src-feature" || !engine.MadeFor(snap, "branch-uid") {
 		t.Errorf("snapshot metadata = %v %v", snap.GetAnnotations(), snap.GetLabels())
 	}
 	if !strings.Contains(strings.Join(h.calls, "\n"), "src-0: CHECKPOINT") {
@@ -329,7 +329,7 @@ func TestCreateFromStandalone(t *testing.T) {
 	h.storageReady()
 	_, err = h.e.Create(ctx, target, branch, hooksFor(branch))
 	wantPending(t, err, "starting the branch instance")
-	bootstrap := h.secret(bootstrapSecretName("src-feature"))
+	bootstrap := h.secret("src-feature-credentials-bootstrap")
 	if string(bootstrap.Data[saPasswordKey]) != "src-pw" || !engine.MadeFor(bootstrap, "branch-uid") {
 		t.Errorf("bootstrap secret = %v %v", bootstrap.Labels, bootstrap.Data)
 	}

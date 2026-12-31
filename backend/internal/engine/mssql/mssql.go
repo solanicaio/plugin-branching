@@ -48,7 +48,7 @@ var (
 const (
 	// BootstrapInstanceAnnotation is provider-mssql's authorization for a
 	// VolumeSnapshot to start the Instance it names.
-	BootstrapInstanceAnnotation = "provider-mssql.openeverest.io/bootstrap-instance"
+	BootstrapInstanceAnnotation = "mssql.providers.openeverest.io/bootstrap-instance"
 	saPasswordKey               = "MSSQL_SA_PASSWORD"
 	engineComponent             = "engine"
 	port                        = 1433
@@ -62,7 +62,7 @@ func appliedSecretName(inst string) string { return inst + "-sa-applied" }
 
 // bootstrapSecretName is provider-mssql's Secret of the SA password a
 // bootstrap snapshot holds; the provider keeps one that exists.
-func bootstrapSecretName(inst string) string { return "everest-secrets-" + inst + "-bootstrap" }
+func bootstrapSecretName(inst string) string { return inst + "-credentials-bootstrap" }
 
 // snapshotSASecretName holds the SA password a snapshot was taken with.
 func snapshotSASecretName(snapshot string) string { return snapshot + "-sa" }

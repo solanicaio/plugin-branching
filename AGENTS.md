@@ -133,7 +133,7 @@ make dev-deploy       # remote cluster (current kubeconfig context), image via d
   GA, `provider-cloudnative-pg.openeverest.io/bootstrap-instance`, which
   provider releases before openeverest/openeverest#4189 read),
   `provider-mariadb.openeverest.io/bootstrap-instance` or
-  `provider-mssql.openeverest.io/bootstrap-instance`. Providers refuse
+  `mssql.providers.openeverest.io/bootstrap-instance`. Providers refuse
   unannotated ones, so Everest API users can't bootstrap from arbitrary
   snapshots. Snapshot name: `<instanceName>-<ShortHash(Branch UID)>`.
 - **Least privilege in PostgreSQL.** The plugin uses the `oe_branching`
@@ -185,18 +185,19 @@ The Snapshot method and swaps need provider and core changes. As of
 
 provider-mariadb's `bootstrap.volumeSnapshot.name` (`bootstrapFrom.volumeSnapshotRef`,
 root password rotation for branches) is merged in `main`
-(openeverest/provider-mariadb#139), not yet released (latest v0.2.2).
+(openeverest/provider-mariadb#139); the plugin needs v0.5.0+, which renamed the
+root password Secret to `<instance>-credentials-root`.
 
 provider-cloudnative-pg's `bootstrap.volumeSnapshot.name` (→ CNPG
 `bootstrap.recovery.volumeSnapshots`, gated by the bootstrap-instance
 annotation; openeverest/provider-cloudnative-pg#130) is released in v0.4.0.
 
-SQL Server is released for OpenEverest 2.0.0-alpha.1: provider-mssql v0.3.0
+SQL Server is released for OpenEverest 2.0.0-rc.1: provider-mssql v0.6.0
 (engine param `bootstrap.volumeSnapshot.name` → the operator's `spec.bootstrap`,
-gated by the bootstrap-instance annotation) bundles mssql-operator v0.2.0
+gated by the bootstrap-instance annotation) bundles mssql-operator v0.5.0
 (`MSSQLInstance.spec.bootstrap.volumeSnapshot`, fenced clean-up of copied
-data, also after a swap). Earlier provider-mssql releases (v0.1.17+) predate
-alpha.1's Instance status.
+data, also after a swap). Earlier provider-mssql releases use another
+annotation and Secret name for the bootstrap, so this plugin can't branch theirs.
 
 Related upstream asks: openeverest/openeverest#3509 (VolumeSnapshotClass as
 backup storage, for restore points as backups) and

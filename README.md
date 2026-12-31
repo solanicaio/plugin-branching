@@ -26,8 +26,8 @@ measurements and the trade-offs.
 | Provider | Methods |
 |---|---|
 | `provider-cloudnative-pg` (`cloudnative-pg`, or `provider-cloudnative-pg` before openeverest/openeverest#4189) | `Clone` (PostgreSQL 18+, CloudNativePG 1.30+); `Snapshot` (storage with a VolumeSnapshotClass, provider-cloudnative-pg v0.4.0+ for its `bootstrap.volumeSnapshot`) |
-| `provider-mariadb` (`mariadb`) | `Snapshot` (storage with a VolumeSnapshotClass, the provider's `bootstrap.volumeSnapshot`); MariaDB has no in-instance database copy, so no `Clone`. See [MariaDB](#mariadb) |
-| `provider-mssql` (`mssql`) | `Snapshot` (storage with a VolumeSnapshotClass, provider-mssql v0.3.0+, which bundles mssql-operator v0.2.0); reset, restore points and rollback on standalone instances; no promote yet. See [SQL Server](#sql-server) |
+| `provider-mariadb` (`mariadb`) | `Snapshot` (storage with a VolumeSnapshotClass, provider-mariadb v0.5.0+ for its `bootstrap.volumeSnapshot`); MariaDB has no in-instance database copy, so no `Clone`. See [MariaDB](#mariadb) |
+| `provider-mssql` (`mssql`) | `Snapshot` (storage with a VolumeSnapshotClass, provider-mssql v0.6.0+); reset, restore points and rollback on standalone instances; no promote yet. See [SQL Server](#sql-server) |
 | `provider-peat` (`peat`) | `Snapshot` as a native PEAT history branch into a new OpenEverest Instance; reset, native restore points and rollback are supported. Promote is not supported because PEAT does not accept an arbitrary branch as an in-place restore source. See [PEAT](#peat) |
 
 ## Branch
